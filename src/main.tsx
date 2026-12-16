@@ -485,6 +485,9 @@ function App() {
                               alt="صورة مرفقة"
                             />
                           )}
+                          {message.imageMime && !message.imageData && (
+                            <span className="bubble-picture-missing"><ImagePlus size={15}/>صورة قديمة مش محمّلة</span>
+                          )}
                           {message.content && <div dir="auto">{message.content}</div>}
                           <div className="message-meta">
                             {settings.showTime && (message.createdAt ? formatDate(message.createdAt, settings, true) : 'الآن')}

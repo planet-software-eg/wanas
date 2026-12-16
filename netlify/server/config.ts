@@ -20,6 +20,9 @@ export const MAX_IMAGE_BYTES = 320_000;
 export const MAX_IMAGE_BODY_BYTES = '1mb';
 export const MAX_IMAGE_SIDE = 4096;
 export const MAX_HISTORY_IMAGES = 2;
+// How much picture data one conversation load may carry; older pictures come back typed but empty.
+export const MAX_LOADED_PICTURES = 24;
+export const MAX_LOADED_PICTURE_BYTES = 4_000_000;
 export const MAX_SETTINGS_INSTRUCTIONS = 1500;
 export const MAX_BODY_BYTES = '16kb';
 

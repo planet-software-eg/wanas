@@ -6,8 +6,9 @@ import { db } from '../../db/index.js';
 import { conversations, messages, preferences } from '../../db/schema.js';
 import { defaults, validSettings } from '../../shared/settings.js';
 import {
-  MAX_BODY_BYTES, MAX_HISTORY_IMAGES, MAX_IMAGE_BODY_BYTES, MAX_MESSAGE_CHARS, SESSION_COOKIE,
-  SESSION_TTL_SECONDS, googleClientId, isProduction, model,
+  MAX_BODY_BYTES, MAX_HISTORY_IMAGES, MAX_IMAGE_BODY_BYTES, MAX_LOADED_PICTURE_BYTES,
+  MAX_LOADED_PICTURES, MAX_MESSAGE_CHARS, SESSION_COOKIE, SESSION_TTL_SECONDS, googleClientId,
+  isProduction, model,
 } from './config.js';
 import { imageDataUrl, readImage, type StoredImage } from './images.js';
 import {
@@ -299,6 +300,21 @@ app.get('/api/conversations/:id', async (req, res) => {
     id: messages.id, role: messages.role, content: messages.content,
     imageMime: messages.imageMime, imageData: messages.imageData, createdAt: messages.createdAt,
   }).from(messages).where(eq(messages.conversationId, chat.id)).orderBy(asc(messages.createdAt)).limit(400);
+  // One load may carry a bounded amount of picture data: the newest pictures first, and an older
+  // one comes back with its type but no bytes, so a long photo conversation cannot answer with
+  // hundreds of megabytes. The client says so in the bubble instead of showing a broken picture.
+  let pictures = 0;
+  let pictureBytes = 0;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (!row.imageData) continue;
+    if (pictures >= MAX_LOADED_PICTURES || pictureBytes + row.imageData.length > MAX_LOADED_PICTURE_BYTES) {
+      row.imageData = null;
+      continue;
+    }
+    pictures += 1;
+    pictureBytes += row.imageData.length;
+  }
   res.json(rows);
 });
 
