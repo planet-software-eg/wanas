@@ -28,4 +28,8 @@ export const rules = {
   create: { name: 'create', limit: 20, windowMs: 60 * 60_000 },
   settings: { name: 'settings', limit: 40, windowMs: 60 * 60_000 },
   auth: { name: 'auth', limit: 12, windowMs: 10 * 60_000 },
+  register: { name: 'register', limit: 10, windowMs: 60 * 60_000 },
+  registerAccount: { name: 'registerAccount', limit: 3, windowMs: 60 * 60_000 },
+  signin: { name: 'signin', limit: 10, windowMs: 10 * 60_000 },
+  signinAccount: { name: 'signinAccount', limit: 10, windowMs: 15 * 60_000 },
 } satisfies Record<string, Rule>;

@@ -12,6 +12,8 @@ import {
   verifyGoogleIdToken, type Identity,
 } from './auth.js';
 import { hit, rules, type Rule } from './rate-limit.js';
+import { accountOwner, createAccount, readAccount } from './accounts.js';
+import { MAX_PASSWORD_CHARS, hashPassword, normalizeEmail, readPassword, spendDecoyWork, verifyPassword } from './passwords.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -25,6 +27,9 @@ const AR = {
   settings: 'راجع قيم الإعدادات وحاول تاني.',
   server: 'تعذّر الاتصال الآن. حاول مرة أخرى.',
   auth: 'تعذّر التحقق من حساب جوجل. جرّب تسجيل الدخول تاني.',
+  credentials: 'الإيميل أو كلمة المرور مش صح.',
+  account: 'تعذّر إنشاء الحساب. لو عندك حساب بالإيميل ده، سجّل الدخول بيه.',
+  accountData: 'اكتب إيميل صحيح، وكلمة مرور ٨ حروف على الأقل.',
   authOff: 'تسجيل الدخول بجوجل مش متظبط على السيرفر لسه.',
   forbidden: 'طلب غير مسموح.',
   content: 'نوع الطلب غير مدعوم.',
@@ -58,6 +63,19 @@ const setCookie = (res: express.Response, token: string) => {
 
 const clearCookie = (res: express.Response) => {
   res.clearCookie(SESSION_COOKIE, { httpOnly: true, secure: isProduction, sameSite: 'lax', path: '/' });
+};
+
+/** Starts a server-side session, ends whatever session the browser had before it, and sets the cookie. */
+const startSession = async (
+  req: express.Request,
+  res: express.Response,
+  record: { uid: string; name: string; email: string; picture: string; provider: 'google' | 'password' },
+) => {
+  const previous = cookieToken(req);
+  const token = await createSession({ ...record, exp: sessionExpiry() });
+  if (previous && previous !== token) await destroySession(previous).catch(() => undefined);
+  setCookie(res, token);
+  return token;
 };
 
 const limited = (req: express.Request, res: express.Response, rule: Rule, scope: string) => {
@@ -100,7 +118,7 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-/* ---------- identity: Google session, or anonymous browser session ---------- */
+/* ---------- identity: password or Google session, or anonymous browser session ---------- */
 
 const identities = new WeakMap<express.Request, Identity>();
 
@@ -115,7 +133,11 @@ app.use('/api', async (req, res, next) => {
   if (/^s[a-f0-9]{64}$/.test(token)) {
     const session = await readSession(token);
     if (session) {
-      identities.set(req, { kind: 'google', owner: googleOwner(session.uid), name: session.name, email: session.email, picture: session.picture });
+      const provider = session.provider === 'password' ? 'password' : 'google';
+      const owner = provider === 'password' ? accountOwner(session.uid) : googleOwner(session.uid);
+      identities.set(req, provider === 'password'
+        ? { kind: 'password', owner, name: session.name, email: session.email }
+        : { kind: 'google', owner, name: session.name, email: session.email, picture: session.picture });
       next();
       return;
     }
@@ -135,10 +157,16 @@ app.use('/api', async (req, res, next) => {
 
 app.get('/api/auth/session', (req, res) => {
   const identity = identityOf(req);
+  const signedIn = identity.kind !== 'guest';
   res.json({
     googleClientId: googleClientId || null,
-    signedIn: identity.kind === 'google',
-    profile: identity.kind === 'google' ? { name: identity.name, email: identity.email, picture: identity.picture } : null,
+    signedIn,
+    provider: identity.kind === 'guest' ? null : identity.kind,
+    profile: identity.kind === 'guest' ? null : {
+      name: identity.name,
+      email: identity.email,
+      picture: identity.kind === 'google' ? identity.picture : '',
+    },
   });
 });
 
@@ -152,18 +180,53 @@ app.post('/api/auth/google', async (req, res) => {
     res.status(401).json({ error: AR.auth });
     return;
   }
-  const previous = cookieToken(req);
-  const token = await createSession({
-    uid: claims.sub,
-    name: claims.name,
-    email: claims.email,
-    picture: claims.picture,
-    exp: sessionExpiry(),
+  await startSession(req, res, {
+    uid: claims.sub, name: claims.name, email: claims.email, picture: claims.picture, provider: 'google',
   });
-  if (previous && previous !== token) await destroySession(previous).catch(() => undefined);
-  setCookie(res, token);
   identities.set(req, { kind: 'google', owner: googleOwner(claims.sub), name: claims.name, email: claims.email, picture: claims.picture });
-  res.json({ signedIn: true, profile: { name: claims.name, email: claims.email, picture: claims.picture } });
+  res.json({ signedIn: true, provider: 'google', profile: { name: claims.name, email: claims.email, picture: claims.picture } });
+});
+
+app.post('/api/auth/register', async (req, res) => {
+  if (!limited(req, res, rules.register, clientIp(req))) return;
+  const body = req.body as { email?: unknown; password?: unknown } | undefined;
+  const email = normalizeEmail(body?.email);
+  const password = readPassword(body?.password);
+  if (!email || !password) { res.status(400).json({ error: AR.accountData }); return; }
+  if (!limited(req, res, rules.registerAccount, email)) return;
+
+  const hash = await hashPassword(password);
+  const account = await createAccount(email, hash);
+  if (!account) { res.status(409).json({ error: AR.account }); return; }
+
+  await startSession(req, res, {
+    uid: account.email, name: account.name, email: account.email, picture: '', provider: 'password',
+  });
+  identities.set(req, { kind: 'password', owner: accountOwner(account.email), name: account.name, email: account.email });
+  res.status(201).json({ signedIn: true, provider: 'password', profile: { name: account.name, email: account.email, picture: '' } });
+});
+
+app.post('/api/auth/signin', async (req, res) => {
+  if (!limited(req, res, rules.signin, clientIp(req))) return;
+  const body = req.body as { email?: unknown; password?: unknown } | undefined;
+  const email = normalizeEmail(body?.email);
+  const password = typeof body?.password === 'string' ? body.password.normalize('NFKC') : '';
+  if (!email || !password || password.length > MAX_PASSWORD_CHARS) { res.status(401).json({ error: AR.credentials }); return; }
+  if (!limited(req, res, rules.signinAccount, email)) return;
+
+  const account = await readAccount(email);
+  if (!account) {
+    await spendDecoyWork(password);
+    res.status(401).json({ error: AR.credentials });
+    return;
+  }
+  if (!(await verifyPassword(password, account.hash))) { res.status(401).json({ error: AR.credentials }); return; }
+
+  await startSession(req, res, {
+    uid: account.email, name: account.name, email: account.email, picture: '', provider: 'password',
+  });
+  identities.set(req, { kind: 'password', owner: accountOwner(account.email), name: account.name, email: account.email });
+  res.json({ signedIn: true, provider: 'password', profile: { name: account.name, email: account.email, picture: '' } });
 });
 
 app.post('/api/auth/logout', async (req, res) => {
@@ -171,7 +234,7 @@ app.post('/api/auth/logout', async (req, res) => {
   const fresh = newToken();
   setCookie(res, fresh);
   identities.set(req, { kind: 'guest', owner: guestOwner(fresh) });
-  res.json({ signedIn: false, profile: null });
+  res.json({ signedIn: false, provider: null, profile: null });
 });
 
 /* ---------- settings ---------- */

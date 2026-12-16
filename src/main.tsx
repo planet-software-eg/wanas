@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import './style.css';
 import SettingsPage from './Settings';
-import {AccountBadge, GoogleSignIn, SignInPanel, type Profile, type Session} from './Auth';
+import {AccountBadge, GoogleSignIn, SignInPanel, type Profile, type Provider, type Session} from './Auth';
 import {defaults, formatDate, type Settings} from '../shared/settings';
 
 type Chat = {id: string; title: string; updatedAt: string};
@@ -94,7 +94,7 @@ function App() {
     try {
       setSession(await api<Session>('/auth/session'));
     } catch {
-      setSession({googleClientId: null, signedIn: false, profile: null});
+      setSession({googleClientId: null, signedIn: false, provider: null, profile: null});
     }
   }, []);
 
@@ -240,8 +240,8 @@ function App() {
     }
   };
 
-  const signedIn = async (next: Profile) => {
-    setSession(current => ({googleClientId: current?.googleClientId ?? null, signedIn: true, profile: next}));
+  const signedIn = async (next: Profile, provider: Provider) => {
+    setSession(current => ({googleClientId: current?.googleClientId ?? null, signedIn: true, provider, profile: next}));
     fresh();
     try {
       await Promise.all([refresh(), loadSettings()]);
@@ -251,7 +251,7 @@ function App() {
   };
 
   const signedOut = () => {
-    setSession(current => ({googleClientId: current?.googleClientId ?? null, signedIn: false, profile: null}));
+    setSession(current => ({googleClientId: current?.googleClientId ?? null, signedIn: false, provider: null, profile: null}));
     fresh();
     refresh().catch((e: Error) => setError(e.message));
     loadSettings().catch(() => undefined);
@@ -324,7 +324,7 @@ function App() {
         </div>
 
         <footer className="side-footer">
-          <AccountBadge profile={profile} clientId={session?.googleClientId ?? null} onSignedOut={signedOut}/>
+          <AccountBadge profile={profile} provider={session?.provider ?? null} clientId={session?.googleClientId ?? null} onSignedOut={signedOut}/>
         </footer>
       </aside>
 
@@ -466,10 +466,10 @@ function App() {
             <Logo/>
             <h2 id="about-title">أهلًا، أنا وَنس.</h2>
             <p>مساعد ذكاء اصطناعي للكتابة والتعلّم والبرمجة والتفكير معاك. اختار فكرة من البداية، أو اكتب سؤالك مباشرة.</p>
-            <p>سجّل بجوجل ومحادثاتك تفضل معاك على أي جهاز. لو لسه مسجّلتش، محادثاتك محفوظة على المتصفح ده بس، ومسح ملفات تعريف الارتباط يفقدك الوصول إليها. المساعد لا يتصفح الإنترنت وقد يخطئ في بعض المعلومات.</p>
+            <p>سجّل بحسابك (إيميل وكلمة مرور) ومحادثاتك تفضل معاك على أي جهاز. لو لسه مسجّلتش، محادثاتك محفوظة على المتصفح ده بس، ومسح ملفات تعريف الارتباط يفقدك الوصول إليها. المساعد لا يتصفح الإنترنت وقد يخطئ في بعض المعلومات.</p>
             {!session?.signedIn && session?.googleClientId && (
               <div className="modal-signin">
-                <GoogleSignIn clientId={session.googleClientId} dark={dark} onSignedIn={async next => { await signedIn(next); setInfo(false); }}/>
+                <GoogleSignIn clientId={session.googleClientId} dark={dark} onSignedIn={async (next, provider) => { await signedIn(next, provider); setInfo(false); }}/>
               </div>
             )}
             <button className="new-chat" onClick={() => setInfo(false)}>يلا نبدأ<ArrowLeft size={18}/></button>

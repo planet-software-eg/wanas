@@ -68,3 +68,24 @@ select{font:inherit}.settings-scroll{flex:1;overflow:auto;padding:38px 40px 26px
 .dark .message.assistant .bubble .message-meta{color:#93a68c}
 .dark .message.user .bubble{background:#3b5735;border-color:#4c6242;color:#eef3e6}
 .dark .message.user .bubble .message-meta{color:#b7c9a8}
+
+/* ---------- email and password accounts ---------- */
+.signin-forms{display:flex;flex-direction:column;gap:10px;align-items:stretch;min-width:250px}
+.email-auth{display:flex;flex-direction:column;gap:8px}
+.email-tabs{display:flex;gap:3px;padding:3px;background:#e9f0e4;border-radius:11px}
+.email-tabs button{flex:1;font-size:10px;padding:7px 6px;border-radius:8px;background:transparent;color:#7d8a80}
+.email-tabs button.selected{background:var(--paper);color:var(--green);font-weight:600;box-shadow:0 1px 3px #27423014}
+.email-field{display:flex;flex-direction:column;gap:4px}
+.email-field span{font-size:9px;color:#96a08f}
+.email-field input{width:100%;padding:9px 11px;border:1px solid #dfe8d8;border-radius:10px;background:#fff;color:var(--text);font-size:12px;text-align:left}
+.email-field input::placeholder{color:#b3bdaf}
+.email-submit{padding:9px 12px;border-radius:10px;background:var(--green);color:#fff;font-size:11px;font-weight:600}
+.email-submit:hover:not(:disabled){background:#0a6149}
+.auth-divider{font-size:9px;color:#a3ab9c;text-align:center;line-height:1}
+.dark .email-tabs{background:#22342a}
+.dark .email-tabs button{color:#93a68c}
+.dark .email-tabs button.selected{background:#2f463a;color:#d6e8d2}
+.dark .email-field input{background:#1d2d24;border-color:#3a4a38;color:#e6efe7}
+.dark .email-field input::placeholder{color:#6f7f70}
+.dark .auth-note{color:#9aa991}
+.dark .auth-error{color:#e6a98c}

@@ -1,8 +1,11 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react';
 import {LogOut, ShieldCheck, UserRound} from 'lucide-react';
 
 export type Profile = {name: string; email: string; picture: string};
-export type Session = {googleClientId: string | null; signedIn: boolean; profile: Profile | null};
+export type Provider = 'google' | 'password';
+export type Session = {googleClientId: string | null; signedIn: boolean; provider: Provider | null; profile: Profile | null};
+
+type SignedIn = (profile: Profile, provider: Provider) => void;
 
 type GoogleAccounts = {
   accounts: {
@@ -25,7 +28,7 @@ const SCRIPT_ID = 'wanas-gsi';
 export function GoogleSignIn({clientId, dark, onSignedIn, label = 'متابعة بجوجل'}: {
   clientId: string;
   dark: boolean;
-  onSignedIn: (profile: Profile) => void;
+  onSignedIn: SignedIn;
   label?: string;
 }) {
   const holder = useRef<HTMLDivElement>(null);
@@ -45,7 +48,7 @@ export function GoogleSignIn({clientId, dark, onSignedIn, label = 'متابعة 
       });
       const body = await response.json().catch(() => null);
       if (!response.ok) throw new Error((body as {error?: string} | null)?.error || 'تعذّر تسجيل الدخول.');
-      onSignedIn((body as {profile: Profile}).profile);
+      onSignedIn((body as {profile: Profile}).profile, 'google');
     } catch (e) {
       setError((e as Error).message || 'تعذّر تسجيل الدخول. جرّب تاني.');
     } finally {
@@ -115,8 +118,88 @@ export function GoogleSignIn({clientId, dark, onSignedIn, label = 'متابعة 
   );
 }
 
-export function AccountBadge({profile, clientId, onSignedOut}: {
+/** Email and password: one form that signs in, and creates the account when it does not exist yet. */
+export function EmailAuth({onSignedIn}: {onSignedIn: SignedIn}) {
+  const [mode, setMode] = useState<'signin' | 'register'>('signin');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const switchTo = (next: 'signin' | 'register') => {
+    setMode(next);
+    setError('');
+  };
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    if (!email.trim() || !password) {
+      setError('اكتب الإيميل وكلمة المرور.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch(mode === 'register' ? '/api/auth/register' : '/api/auth/signin', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({email: email.trim(), password}),
+      });
+      const body = await response.json().catch(() => null) as {profile?: Profile; error?: string} | null;
+      if (!response.ok || !body?.profile) throw new Error(body?.error || 'تعذّر إكمال العملية. جرّب تاني.');
+      setPassword('');
+      onSignedIn(body.profile, 'password');
+    } catch (e) {
+      setError((e as Error).message || 'تعذّر إكمال العملية. جرّب تاني.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="email-auth" onSubmit={submit} noValidate>
+      <div className="email-tabs" role="tablist" aria-label="تسجيل الدخول أو إنشاء حساب">
+        <button type="button" role="tab" aria-selected={mode === 'signin'} className={mode === 'signin' ? 'selected' : ''} onClick={() => switchTo('signin')}>تسجيل الدخول</button>
+        <button type="button" role="tab" aria-selected={mode === 'register'} className={mode === 'register' ? 'selected' : ''} onClick={() => switchTo('register')}>حساب جديد</button>
+      </div>
+      <label className="email-field">
+        <span>الإيميل</span>
+        <input
+          type="email"
+          dir="ltr"
+          inputMode="email"
+          autoComplete="email"
+          maxLength={160}
+          value={email}
+          onChange={e => setEmail(e.target.value)}
+          placeholder="name@example.com"
+        />
+      </label>
+      <label className="email-field">
+        <span>كلمة المرور</span>
+        <input
+          type="password"
+          dir="ltr"
+          autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+          maxLength={200}
+          value={password}
+          onChange={e => setPassword(e.target.value)}
+          placeholder={mode === 'register' ? '٨ حروف على الأقل' : 'كلمة المرور'}
+        />
+      </label>
+      {mode === 'register' && <p className="auth-note">٨ حروف على الأقل، وكلمة مرور مش سهلة التخمين.</p>}
+      {error && <p className="auth-error" role="alert">{error}</p>}
+      <button className="email-submit" type="submit" disabled={busy}>
+        {busy ? 'لحظة…' : mode === 'register' ? 'إنشاء الحساب' : 'تسجيل الدخول'}
+      </button>
+    </form>
+  );
+}
+
+export function AccountBadge({profile, provider, clientId, onSignedOut}: {
   profile: Profile | null;
+  provider: Provider | null;
   clientId: string | null;
   onSignedOut: () => void;
 }) {
@@ -139,7 +222,7 @@ export function AccountBadge({profile, clientId, onSignedOut}: {
       <div className="account guest">
         <span className="avatar"><UserRound size={17}/></span>
         <span className="account-copy"><b>زائر</b><small>محادثاتك على الجهاز ده</small></span>
-        {!clientId && <span className="account-hint">سجّل بجوجل قريبًا</span>}
+        {!clientId && <span className="account-hint">سجّل تحتفظ بمحادثاتك</span>}
       </div>
     );
   }
@@ -152,7 +235,7 @@ export function AccountBadge({profile, clientId, onSignedOut}: {
       </button>
       {open && (
         <div className="account-menu" role="menu">
-          <span className="account-menu-head"><ShieldCheck size={15}/> مسجّل الدخول بجوجل</span>
+          <span className="account-menu-head"><ShieldCheck size={15}/> {provider === 'google' ? 'مسجّل الدخول بجوجل' : 'مسجّل الدخول بحسابك'}</span>
           <button onClick={signOut} disabled={busy} role="menuitem"><LogOut size={15}/>{busy ? 'بنخرج…' : 'تسجيل الخروج'}</button>
         </div>
       )}
@@ -163,18 +246,26 @@ export function AccountBadge({profile, clientId, onSignedOut}: {
 export function SignInPanel({clientId, dark, onSignedIn}: {
   clientId: string | null;
   dark: boolean;
-  onSignedIn: (profile: Profile) => void;
+  onSignedIn: SignedIn;
 }) {
   return (
     <div className="signin-panel">
       <div className="signin-copy">
         <ShieldCheck size={17}/>
         <div>
-          <b>سجّل بجوجل تحتفظ بمحادثاتك</b>
-          <p>{clientId ? 'هتلاقي كل محادثاتك على أي جهاز تدخل منه، وإعداداتك معاك.' : 'تسجيل الدخول بيتفعّل أول ما المطوّر يضيف معرّف جوجل. لحد ساعتها، محادثاتك محفوظة على المتصفح ده.'}</p>
+          <b>سجّل تحتفظ بمحادثاتك</b>
+          <p>دخول بالإيميل وكلمة المرور: محادثاتك وإعداداتك تفضل معاك على أي جهاز تدخل منه.</p>
         </div>
       </div>
-      {clientId && <GoogleSignIn clientId={clientId} dark={dark} onSignedIn={onSignedIn}/>}
+      <div className="signin-forms">
+        <EmailAuth onSignedIn={onSignedIn}/>
+        {clientId && (
+          <>
+            <span className="auth-divider">أو</span>
+            <GoogleSignIn clientId={clientId} dark={dark} onSignedIn={onSignedIn}/>
+          </>
+        )}
+      </div>
     </div>
   );
 }

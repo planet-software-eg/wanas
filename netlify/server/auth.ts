@@ -9,9 +9,13 @@ export { verifyGoogleIdToken };
 
 export type Identity =
   | { kind: 'google'; owner: string; name: string; email: string; picture: string }
+  | { kind: 'password'; owner: string; name: string; email: string }
   | { kind: 'guest'; owner: string };
 
-export type SessionRecord = { uid: string; name: string; email: string; picture: string; exp: number };
+/** `uid` is the Google subject for a Google account and the normalized email for a password account. */
+export type SessionRecord = {
+  uid: string; name: string; email: string; picture: string; exp: number; provider?: 'google' | 'password';
+};
 
 const SESSION_PREFIX = '__sess__:';
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
