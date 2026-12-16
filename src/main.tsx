@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import './style.css';
 import SettingsPage from './Settings';
+import OwnerPage from './Owner';
 import {AccountBadge, GoogleSignIn, SignInPanel, type Profile, type Provider, type Session} from './Auth';
 import {defaults, formatDate, type Settings} from '../shared/settings';
 
@@ -122,6 +123,7 @@ function App() {
   const [settingsLoading, setSettingsLoading] = useState(true);
   const [settingsError, setSettingsError] = useState('');
   const [settingsPage, setSettingsPage] = useState(location.hash === '#settings');
+  const [ownerPage, setOwnerPage] = useState(location.hash === '#owner');
   const [systemDark, setSystemDark] = useState(false);
 
   const bottom = useRef<HTMLDivElement>(null);
@@ -152,7 +154,7 @@ function App() {
     try {
       setSession(await api<Session>('/auth/session'));
     } catch {
-      setSession({googleClientId: null, signedIn: false, provider: null, profile: null});
+      setSession({googleClientId: null, signedIn: false, owner: false, provider: null, profile: null});
     }
   }, []);
 
@@ -165,6 +167,7 @@ function App() {
 
     const route = () => {
       setSettingsPage(location.hash === '#settings');
+      setOwnerPage(location.hash === '#owner');
       setMobile(false);
       setMenu(false);
     };
@@ -186,6 +189,13 @@ function App() {
 
   const goSettings = () => {
     location.hash = 'settings';
+    setMobile(false);
+    setMenu(false);
+  };
+
+  /** The dashboard is server-guarded; this only moves the hash so the page can ask for it. */
+  const goOwner = () => {
+    location.hash = 'owner';
     setMobile(false);
     setMenu(false);
   };
@@ -359,17 +369,19 @@ function App() {
   };
 
   const signedIn = async (next: Profile, provider: Provider) => {
-    setSession(current => ({googleClientId: current?.googleClientId ?? null, signedIn: true, provider, profile: next}));
+    setSession(current => ({googleClientId: current?.googleClientId ?? null, signedIn: true, owner: current?.owner ?? false, provider, profile: next}));
     fresh();
     try {
-      await Promise.all([refresh(), loadSettings()]);
+      // The session is re-read after signing in: a brand new first account is the owner, and the
+      // entry point only appears once the server says so.
+      await Promise.all([refresh(), loadSettings(), loadSession()]);
     } catch (e) {
       setError((e as Error).message);
     }
   };
 
   const signedOut = () => {
-    setSession(current => ({googleClientId: current?.googleClientId ?? null, signedIn: false, provider: null, profile: null}));
+    setSession(current => ({googleClientId: current?.googleClientId ?? null, signedIn: false, owner: false, provider: null, profile: null}));
     fresh();
     refresh().catch((e: Error) => setError(e.message));
     loadSettings().catch(() => undefined);
@@ -442,7 +454,14 @@ function App() {
         </div>
 
         <footer className="side-footer">
-          <AccountBadge profile={profile} provider={session?.provider ?? null} clientId={session?.googleClientId ?? null} onSignedOut={signedOut}/>
+          <AccountBadge
+            profile={profile}
+            provider={session?.provider ?? null}
+            clientId={session?.googleClientId ?? null}
+            owner={session?.owner === true}
+            onOpenOwner={goOwner}
+            onSignedOut={signedOut}
+          />
         </footer>
       </aside>
 
@@ -457,6 +476,8 @@ function App() {
           }}
           back={back}
         />
+      ) : ownerPage ? (
+        <OwnerPage settings={settings} back={back}/>
       ) : (
         <main>
           <header className="chat-header">

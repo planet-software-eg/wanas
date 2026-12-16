@@ -1,9 +1,9 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react';
-import {LogOut, ShieldCheck, UserRound} from 'lucide-react';
+import {LogOut, ShieldCheck, UserRound, Users} from 'lucide-react';
 
 export type Profile = {name: string; email: string; picture: string};
 export type Provider = 'google' | 'password';
-export type Session = {googleClientId: string | null; signedIn: boolean; provider: Provider | null; profile: Profile | null};
+export type Session = {googleClientId: string | null; signedIn: boolean; owner: boolean; provider: Provider | null; profile: Profile | null};
 
 type SignedIn = (profile: Profile, provider: Provider) => void;
 
@@ -197,10 +197,12 @@ export function EmailAuth({onSignedIn}: {onSignedIn: SignedIn}) {
   );
 }
 
-export function AccountBadge({profile, provider, clientId, onSignedOut}: {
+export function AccountBadge({profile, provider, clientId, owner, onOpenOwner, onSignedOut}: {
   profile: Profile | null;
   provider: Provider | null;
   clientId: string | null;
+  owner: boolean;
+  onOpenOwner: () => void;
   onSignedOut: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -236,6 +238,8 @@ export function AccountBadge({profile, provider, clientId, onSignedOut}: {
       {open && (
         <div className="account-menu" role="menu">
           <span className="account-menu-head"><ShieldCheck size={15}/> {provider === 'google' ? 'مسجّل الدخول بجوجل' : 'مسجّل الدخول بحسابك'}</span>
+          {/* Discreet on purpose: only the owner's session is told about the dashboard. */}
+          {owner && <button onClick={() => { setOpen(false); onOpenOwner(); }} role="menuitem"><Users size={15}/>الحسابات</button>}
           <button onClick={signOut} disabled={busy} role="menuitem"><LogOut size={15}/>{busy ? 'بنخرج…' : 'تسجيل الخروج'}</button>
         </div>
       )}

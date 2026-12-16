@@ -6,6 +6,13 @@ export const googleClientId = env('GOOGLE_CLIENT_ID') || env('VITE_GOOGLE_CLIENT
 // Optional operator secret (32+ chars) used to sign session cookies.
 export const sessionSecret = env('SESSION_SECRET');
 
+// Who owns the accounts dashboard. Left empty, the first account the site ever registers owns it;
+// set to an address, that account owns it no matter who registered first.
+export const ownerEmail = env('OWNER_EMAIL').toLowerCase();
+
+// The dashboard lists this many accounts per page.
+export const OWNER_PAGE_SIZE = 25;
+
 export const isProduction = process.env.NODE_ENV === 'production';
 
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;

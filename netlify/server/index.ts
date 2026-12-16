@@ -17,7 +17,10 @@ import {
   verifyGoogleIdToken, type Identity,
 } from './auth.js';
 import { hit, rules, type Rule } from './rate-limit.js';
-import { accountOwner, createAccount, readAccount } from './accounts.js';
+import { accountOwner, createAccount, markSignedIn, readAccount } from './accounts.js';
+import { listAccounts, recordAccount } from './directory.js';
+import { claimOwner, isOwner } from './owner.js';
+import { readDashboard, type DashboardStore } from './owner-dashboard.js';
 import { MAX_PASSWORD_CHARS, hashPassword, normalizeEmail, readPassword, spendDecoyWork, verifyPassword } from './passwords.js';
 
 const app = express();
@@ -175,14 +178,19 @@ app.use('/api', async (req, res, next) => {
 
 /* ---------- auth ---------- */
 
-app.get('/api/auth/session', (req, res) => {
+app.get('/api/auth/session', async (req, res) => {
   const identity = identityOf(req);
-  const signedIn = identity.kind !== 'guest';
+  if (identity.kind === 'guest') {
+    res.json({ googleClientId: googleClientId || null, signedIn: false, owner: false, provider: null, profile: null });
+    return;
+  }
+  // Only the owner sees `owner` as true; it is what reveals the dashboard entry point in the UI.
   res.json({
     googleClientId: googleClientId || null,
-    signedIn,
-    provider: identity.kind === 'guest' ? null : identity.kind,
-    profile: identity.kind === 'guest' ? null : {
+    signedIn: true,
+    owner: await isOwner({ owner: identity.owner, email: identity.email }),
+    provider: identity.kind,
+    profile: {
       name: identity.name,
       email: identity.email,
       picture: identity.kind === 'google' ? identity.picture : '',
@@ -200,6 +208,9 @@ app.post('/api/auth/google', async (req, res) => {
     res.status(401).json({ error: AR.auth });
     return;
   }
+  await recordAccount({
+    owner: googleOwner(claims.sub), provider: 'google', email: claims.email, name: claims.name,
+  });
   await startSession(req, res, {
     uid: claims.sub, name: claims.name, email: claims.email, picture: claims.picture, provider: 'google',
   });
@@ -218,6 +229,11 @@ app.post('/api/auth/register', async (req, res) => {
   const hash = await hashPassword(password);
   const account = await createAccount(email, hash);
   if (!account) { res.status(409).json({ error: AR.account }); return; }
+
+  // Recorded before the session starts, so the account is on the owner's list from its first moment.
+  await recordAccount({ owner: accountOwner(account.email), provider: 'password', email: account.email, name: account.name });
+  // The first account ever registered becomes the owner; every later one finds the marker taken.
+  await claimOwner({ owner: accountOwner(account.email), email: account.email });
 
   await startSession(req, res, {
     uid: account.email, name: account.name, email: account.email, picture: '', provider: 'password',
@@ -242,6 +258,10 @@ app.post('/api/auth/signin', async (req, res) => {
   }
   if (!(await verifyPassword(password, account.hash))) { res.status(401).json({ error: AR.credentials }); return; }
 
+  await markSignedIn(account.email);
+  await recordAccount({ owner: accountOwner(account.email), provider: 'password', email: account.email, name: account.name });
+  await claimOwner({ owner: accountOwner(account.email), email: account.email });
+
   await startSession(req, res, {
     uid: account.email, name: account.name, email: account.email, picture: '', provider: 'password',
   });
@@ -255,6 +275,20 @@ app.post('/api/auth/logout', async (req, res) => {
   setCookie(res, fresh);
   identities.set(req, { kind: 'guest', owner: guestOwner(fresh) });
   res.json({ signedIn: false, provider: null, profile: null });
+});
+
+/* ---------- owner dashboard ---------- */
+
+const dashboardStore: DashboardStore = { isOwner, listAccounts };
+
+// Server-guarded, not merely hidden in the UI: a guest gets 401, a signed-in account that is not
+// the owner gets 403, and the owner gets one page of accounts. Nothing here can reach another
+// account's conversations, and no hash, session value or provider secret is ever part of it.
+app.get('/api/owner/accounts', async (req, res) => {
+  const identity = identityOf(req);
+  if (!limited(req, res, rules.dashboard, identity.owner)) return;
+  const answer = await readDashboard(identity, req.query.page, dashboardStore);
+  res.status(answer.status).json(answer.body);
 });
 
 /* ---------- settings ---------- */

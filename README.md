@@ -14,6 +14,14 @@ Two ways in, both server-side.
 
 Sessions are server-side rows (stored in the existing `preferences` table under a reserved `__sess__:` key prefix) referenced by a random 256-bit HttpOnly cookie. A session record names its provider, which decides the owner it resolves to: `g:<sha256(google sub)>` for Google, `a:<sha256(email)>` for a password account, `sha256(cookie token)` for a guest. Signing out deletes the row, so the old cookie stops working. Guests keep the anonymous browser identity, so the app still works before anyone signs in.
 
+## Accounts dashboard
+
+The owner can see who has signed up: `#owner` in the app, reachable from the account menu, which only appears for the owner. The page lists each account's email, when it joined, its last sign-in, how many conversations it has and whether it is the owner, with a summary line (accounts, new in the last 7 days, signed in during the last 7 days, conversations) and 25 accounts per page.
+
+The owner is the first account the site ever registers. It claims a single reserved `__owner__` row in the `preferences` table, and the insert itself is the race, so two registrations at the same moment cannot both win; nothing in the API can move the marker afterwards. To name a different owner later, set `OWNER_EMAIL` to that address: it overrides the claim, and the first account to register with it is the owner.
+
+`GET /api/owner/accounts` is guarded on the server, not just hidden in the UI: a guest gets 401, a signed-in account that is not the owner gets 403, and the answer never contains a password hash, a session value or another account's conversations. Each account keeps a `createdAt` and a `lastSignInAt`; a per-account row in the same `preferences` table (under a reserved `__user__:` key) is what makes one list cover both email and Google accounts, so this needed no migration.
+
 ## Pictures
 
 A message can carry one picture. The composer's attach button opens a picker for PNG, JPEG or WebP; the chosen file is downscaled in the browser (longest side 1280, WebP with a JPEG fallback) and re-encoded, which also strips its EXIF tags. A thumbnail with a remove button shows what will be sent, and the picture appears in the bubble with its message.

@@ -32,6 +32,8 @@ export const rules = {
   imageGenIp: { name: 'imageGenIp', limit: 10, windowMs: 60 * 60_000 },
   create: { name: 'create', limit: 20, windowMs: 60 * 60_000 },
   settings: { name: 'settings', limit: 40, windowMs: 60 * 60_000 },
+  // The owner dashboard reads a few aggregate queries per page, so it is cheap but not free.
+  dashboard: { name: 'dashboard', limit: 60, windowMs: 10 * 60_000 },
   auth: { name: 'auth', limit: 12, windowMs: 10 * 60_000 },
   register: { name: 'register', limit: 10, windowMs: 60 * 60_000 },
   registerAccount: { name: 'registerAccount', limit: 3, windowMs: 60 * 60_000 },
