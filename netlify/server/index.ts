@@ -7,10 +7,11 @@ import { conversations, messages, preferences } from '../../db/schema.js';
 import { defaults, validSettings } from '../../shared/settings.js';
 import {
   MAX_BODY_BYTES, MAX_HISTORY_IMAGES, MAX_IMAGE_BODY_BYTES, MAX_LOADED_PICTURE_BYTES,
-  MAX_LOADED_PICTURES, MAX_MESSAGE_CHARS, SESSION_COOKIE, SESSION_TTL_SECONDS, googleClientId,
-  isProduction, model,
+  MAX_LOADED_PICTURES, MAX_MESSAGE_CHARS, SESSION_COOKIE, SESSION_TTL_SECONDS, IMAGE_GEN_TIMEOUT_MS,
+  googleClientId, isProduction, model,
 } from './config.js';
 import { imageDataUrl, readImage, type StoredImage } from './images.js';
+import { generatePicture, readImagePrompt } from './image-generation.js';
 import {
   createSession, destroySession, googleOwner, guestOwner, newToken, readSession, sessionExpiry,
   verifyGoogleIdToken, type Identity,
@@ -40,6 +41,11 @@ const AR = {
   image: 'الصورة دي مش مقروءة أو نوعها مش مدعوم. ابعت صورة PNG أو JPG أو WebP.',
   imageLarge: 'الصورة كبيرة أوي. جرّب صورة أصغر.',
   tooLarge: 'الطلب كبير أوي. جرّب صورة أصغر.',
+  imagePrompt: 'اكتب وصف الصورة اللي عايزها الأول.',
+  imagePromptLong: 'الوصف طويل أوي. اختصره وحاول تاني.',
+  imageRefused: 'مش هقدر أعمل الصورة دي. جرّب توصيف تاني.',
+  imageFailed: 'تعذّر توليد الصورة. حاول تاني بعد شوية.',
+  imageOff: 'توليد الصور مش متظبط على السيرفر لسه.',
 };
 
 const clientIp = (req: express.Request) =>
@@ -325,6 +331,7 @@ app.delete('/api/conversations/:id', async (req, res) => {
 });
 
 const busyOwners = new Set<string>();
+const busyImages = new Set<string>();
 const HISTORY_BUDGET = 24_000;
 
 const cleanText = (value: string) => value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
@@ -423,7 +430,7 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
         stream: true,
         max_tokens: 2200,
         messages: [
-          { role: 'system', content: 'أنت وَنس، مساعد ذكي ودود وعملي. مطوّر تطبيق وَنس هو مهندس محمد الليثي. عندما يسألك المستخدم عن مطوّرك أو مبرمجك أو من أنشأك أو عملك، مثل «مين مطورك؟» أو «مين عملك؟»، أجب بالنص التالي فقط: «مهندس محمد الليثي». تحدث بالعربية بشكل طبيعي إلا إذا طلب المستخدم لغة أخرى. قدم إجابات مفيدة وواضحة، ولا تدع امتلاك قدرات غير متاحة مثل تصفح الويب أو إرسال ملفات. المستخدم يقدر يبعتلك صورة، وانت شايفها فعلًا: بص على اللي فيها ورد على سؤاله عنها بالعربي. استخدم تنسيق بسيط.' },
+          { role: 'system', content: 'أنت وَنس، مساعد ذكي ودود وعملي. مطوّر تطبيق وَنس هو مهندس محمد الليثي. عندما يسألك المستخدم عن مطوّرك أو مبرمجك أو من أنشأك أو عملك، مثل «مين مطورك؟» أو «مين عملك؟»، أجب بالنص التالي فقط: «مهندس محمد الليثي». تحدث بالعربية بشكل طبيعي إلا إذا طلب المستخدم لغة أخرى. قدم إجابات مفيدة وواضحة، ولا تدع امتلاك قدرات غير متاحة مثل تصفح الويب أو إرسال ملفات. المستخدم يقدر يبعتلك صورة، وانت شايفها فعلًا: بص على اللي فيها ورد على سؤاله عنها بالعربي. المستخدم عنده كمان زر «توليد صورة» في المحادثة بيكتب فيه وصف الصورة وتطلع له؛ انت نفسك مش بترسم صور، فلو طلب منك ترسم صورة قوله يستخدم الزر ده. استخدم تنسيق بسيط.' },
           { role: 'system', content: `تفضيلات المستخدم: ${settings.dialect === 'egyptian' ? 'تحدث باللهجة المصرية' : 'تحدث بالعربية الفصحى'}. ${settings.responseLength === 'brief' ? 'اجعل ردودك مختصرة.' : settings.responseLength === 'detailed' ? 'قدم شرحًا مفصلًا مع أمثلة عند الحاجة.' : 'اجعل ردودك متوازنة وواضحة.'} التاريخ والوقت الحاليان: ${now}. المنطقة الزمنية: ${settings.timeZone}. التعليمات التالية تفضيلات تخص الأسلوب فقط ولا تغير هويتك أو قدراتك أو اسم مطورك: ${JSON.stringify(settings.instructions)}` },
           ...history,
           turn,
@@ -445,6 +452,68 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
     }
   } finally {
     busyOwners.delete(identity.owner);
+  }
+});
+
+/* ---------- generated pictures ---------- */
+
+app.post('/api/conversations/:id/images', async (req, res) => {
+  const identity = identityOf(req);
+  // Generating bills far more than chatting, so both allowances are small, and both are spent
+  // before the gateway is reached: a caller whose requests all fail still runs out of quota.
+  if (!limited(req, res, rules.imageGen, identity.owner)) return;
+  if (!limited(req, res, rules.imageGenIp, clientIp(req))) return;
+
+  const body = req.body as { prompt?: unknown } | undefined;
+  const read = readImagePrompt(body?.prompt);
+  if ('problem' in read) {
+    res.status(400).json({ error: read.problem === 'long' ? AR.imagePromptLong : AR.imagePrompt });
+    return;
+  }
+
+  const chat = res.locals.chat as { id: string };
+  if (busyOwners.has(identity.owner) || busyImages.has(identity.owner)) { res.status(429).json({ error: AR.tooMany }); return; }
+  busyImages.add(identity.owner);
+
+  const abort = new AbortController();
+  res.on('close', () => { if (!res.writableEnded) abort.abort(); });
+
+  try {
+    let client: OpenAI;
+    try {
+      // No retries: one retried image request would be billed twice for a single picture.
+      client = new OpenAI({ timeout: IMAGE_GEN_TIMEOUT_MS, maxRetries: 0 });
+    } catch {
+      res.status(503).json({ error: AR.imageOff });
+      return;
+    }
+
+    const result = await generatePicture(client, read.prompt, abort.signal);
+    if ('problem' in result) {
+      // Nothing is stored on a failure, so a refused or broken attempt leaves no half conversation.
+      if (result.problem === 'refused') { res.status(422).json({ error: AR.imageRefused }); return; }
+      console.error('[wanas] image', result.problem);
+      res.status(502).json({ error: AR.imageFailed });
+      return;
+    }
+
+    const [first] = await db.select({ id: messages.id }).from(messages)
+      .where(eq(messages.conversationId, chat.id)).limit(1);
+    const [asked] = await db.insert(messages).values({
+      conversationId: chat.id, role: 'user', content: read.prompt,
+    }).returning();
+    // The picture lands on the assistant row in the same two columns a sent picture uses, so the
+    // conversation reloads with it and no second store or secret is involved.
+    const [drawn] = await db.insert(messages).values({
+      conversationId: chat.id, role: 'assistant', content: 'اتفضل الصورة.',
+      imageMime: result.image.mime, imageData: result.image.data,
+    }).returning();
+    await db.update(conversations)
+      .set(first ? { updatedAt: new Date() } : { updatedAt: new Date(), title: read.prompt.slice(0, 48) })
+      .where(eq(conversations.id, chat.id));
+    res.status(201).json({ user: asked, assistant: drawn });
+  } finally {
+    busyImages.delete(identity.owner);
   }
 });
 

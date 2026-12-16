@@ -110,3 +110,23 @@ select{font:inherit}.settings-scroll{flex:1;overflow:auto;padding:38px 40px 26px
   .picture-preview,.picture-preview img{width:66px;height:66px}
   .bubble-picture{max-width:100%;max-height:260px}
 }
+
+/* ---------- generated pictures ---------- */
+.imagine{width:38px;height:38px;flex-shrink:0;border-radius:10px;background:transparent;color:#8d9b85;display:grid;place-items:center}
+.imagine:hover:not(:disabled){background:var(--pale);color:var(--green)}
+.imagine.on{background:#e8f2e3;color:#2c7358;box-shadow:inset 0 0 0 1px #cfe0c5}
+.imagine:disabled{opacity:.4}
+.imagine-bar{display:flex;align-items:center;gap:8px;font-size:11px;color:#4d7a63;background:#eef6ea;border:1px solid #d9e8d1;border-radius:9px;padding:8px 11px;margin-bottom:9px;line-height:1.7}
+.imagine-bar>svg{flex-shrink:0}
+.imagine-bar>span{flex:1}
+.imagine-bar button{background:transparent;color:#7b8f79;font-size:10px;padding:4px 9px;border-radius:6px;flex-shrink:0}
+.imagine-bar button:hover{background:#e2eedb;color:#3f6b53}
+.composer.image-mode{border-color:#b3cfa4;box-shadow:0 0 0 3px #a3ba9410}
+.typing-label{font-size:11px;color:#8c9b83;align-self:center;margin-right:2px}
+.message.assistant .bubble:has(.bubble-picture){padding:8px 8px 4px}
+.message.assistant .bubble:has(.bubble-picture) .message-meta{padding:0 6px}
+.dark .imagine{color:#93a68c}
+.dark .imagine.on{background:#33513f;color:#c8e2c8;box-shadow:inset 0 0 0 1px #46634c}
+.dark .imagine-bar{background:#26382b;border-color:#384733;color:#b9d3b3}
+.dark .imagine-bar button:hover{background:#31452f;color:#cfe3c8}
+.dark .typing-label{color:#93a68c}

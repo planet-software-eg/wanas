@@ -2,7 +2,7 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
   ArrowLeft, ArrowUpLeft, BookOpen, CheckCheck, Code2, ImagePlus, Info, Lightbulb, MessageCircle, MoreHorizontal,
-  PanelRightClose, PenLine, Plus, Search, Settings2, ShieldCheck, Sparkles, Trash2, X,
+  PanelRightClose, PenLine, Plus, Search, Settings2, ShieldCheck, Sparkles, Trash2, Wand2, X,
 } from 'lucide-react';
 import './style.css';
 import SettingsPage from './Settings';
@@ -114,6 +114,9 @@ function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [picture, setPicture] = useState<Picture | null>(null);
   const [pictureBusy, setPictureBusy] = useState(false);
+  // Off by default: a picture is only generated when he asks for one, never because the model
+  // decided a message looked like a prompt.
+  const [imageMode, setImageMode] = useState(false);
 
   const [settings, setSettings] = useState<Settings>({...defaults});
   const [settingsLoading, setSettingsLoading] = useState(true);
@@ -218,6 +221,7 @@ function App() {
     setMsgs([]);
     setDraft('');
     setPicture(null);
+    setImageMode(false);
     setError('');
     setMobile(false);
     setLoading(false);
@@ -241,7 +245,42 @@ function App() {
     }
   };
 
+  /** One message becomes a picture prompt: the same composer, one explicit mode, one billed call. */
+  const draw = async (value = draft) => {
+    const prompt = value.trim();
+    if (!prompt || busy || loading) return;
+    setBusy(true);
+    setError('');
+    setDraft('');
+    setPicture(null);
+    let id = active;
+    const pending: Msg = {id: 'pending-user', role: 'user', content: prompt, createdAt: new Date().toISOString()};
+    setMsgs(m => [...m, pending]);
+    try {
+      if (!id) {
+        const created = await api<Chat>('/conversations', {method: 'POST'});
+        id = created.id;
+        setActive(id);
+      }
+      const result = await api<{user: Msg; assistant: Msg}>(`/conversations/${id}/images`, {
+        method: 'POST',
+        body: JSON.stringify({prompt}),
+      });
+      setMsgs(m => m.flatMap(x => (x.id === 'pending-user' ? [result.user, result.assistant] : [x])));
+      setImageMode(false);
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+      setDraft(prompt);
+      setMsgs(m => m.filter(x => x.id !== 'pending-user'));
+    } finally {
+      setBusy(false);
+      input.current?.focus();
+    }
+  };
+
   const send = async (value = draft) => {
+    if (imageMode) { await draw(value); return; }
     if ((!value.trim() && !picture) || busy || loading || pictureBusy) return;
     const attached = picture;
     setBusy(true);
@@ -425,7 +464,7 @@ function App() {
             <Logo small/>
             <div className="assistant-title">
               <b>وَنس <span>مساعدك الذكي</span></b>
-              <small><i/> {busy ? 'بيكتب لك…' : 'موجود، وقت ما تحتاجه'}</small>
+              <small><i/> {busy ? (imageMode ? 'بيرسم الصورة…' : 'بيكتب لك…') : 'موجود، وقت ما تحتاجه'}</small>
             </div>
             <div className="header-actions">
               <span className="model"><Sparkles size={14}/>ذكاء يفهمك</span>
@@ -482,7 +521,7 @@ function App() {
                             <img
                               className="bubble-picture"
                               src={`data:${message.imageMime};base64,${message.imageData}`}
-                              alt="صورة مرفقة"
+                              alt={message.role === 'assistant' ? 'صورة مولّدة' : 'صورة مرفقة'}
                             />
                           )}
                           {message.imageMime && !message.imageData && (
@@ -497,7 +536,12 @@ function App() {
                       </div>
                     ))}
                     {busy && msgs.at(-1)?.role !== 'assistant' && (
-                      <div className="message assistant"><Logo small/><div className="bubble typing"><i/><i/><i/></div></div>
+                      <div className="message assistant">
+                        <Logo small/>
+                        <div className="bubble typing">
+                          <i/><i/><i/>{imageMode && <span className="typing-label">بترسم الصورة…</span>}
+                        </div>
+                      </div>
                     )}
                     <div ref={bottom}/>
                   </>
@@ -522,7 +566,14 @@ function App() {
                 </button>
               </div>
             )}
-            <form className="composer" onSubmit={e => { e.preventDefault(); void send(); }}>
+            {imageMode && (
+              <div className="imagine-bar">
+                <Wand2 size={14}/>
+                <span>وضع الصورة شغال: اكتب وصف الصورة وهتتولّد هنا</span>
+                <button type="button" onClick={() => setImageMode(false)}>إلغاء</button>
+              </div>
+            )}
+            <form className={'composer' + (imageMode ? ' image-mode' : '')} onSubmit={e => { e.preventDefault(); void send(); }}>
               <span className="composer-spark"><Sparkles size={21}/></span>
               <input
                 ref={file}
@@ -535,16 +586,33 @@ function App() {
                 type="button"
                 className="attach"
                 onClick={() => file.current?.click()}
-                disabled={busy || loading || pictureBusy}
+                disabled={busy || loading || pictureBusy || imageMode}
                 aria-label="إرفاق صورة"
                 title="إرفاق صورة"
               >
                 {pictureBusy ? <span className="sending"/> : <ImagePlus size={20}/>}
               </button>
+              <button
+                type="button"
+                className={'imagine' + (imageMode ? ' on' : '')}
+                onClick={() => {
+                  setImageMode(!imageMode);
+                  if (!imageMode) setPicture(null);
+                  input.current?.focus();
+                }}
+                disabled={busy || loading || pictureBusy}
+                aria-pressed={imageMode}
+                aria-label="توليد صورة من وصف"
+                title="توليد صورة من وصف"
+              >
+                <Wand2 size={20}/>
+              </button>
               <textarea
                 ref={input}
                 rows={1}
-                placeholder={picture ? 'اكتب سؤالك عن الصورة… (اختياري)' : 'اكتب اللي في بالك…'}
+                placeholder={imageMode
+                  ? 'اوصف الصورة اللي عايزها…'
+                  : picture ? 'اكتب سؤالك عن الصورة… (اختياري)' : 'اكتب اللي في بالك…'}
                 value={draft}
                 maxLength={4000}
                 aria-label="رسالتك"
@@ -557,7 +625,7 @@ function App() {
                   }
                 }}
               />
-              <button type="submit" className="send" disabled={(!draft.trim() && !picture) || busy || loading || pictureBusy} aria-label="إرسال الرسالة">
+              <button type="submit" className="send" disabled={(!draft.trim() && !picture) || busy || loading || pictureBusy} aria-label={imageMode ? 'توليد الصورة' : 'إرسال الرسالة'}>
                 {busy ? <span className="sending"/> : <ArrowLeft size={23}/>}
               </button>
             </form>

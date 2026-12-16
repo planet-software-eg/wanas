@@ -20,7 +20,13 @@ A message can carry one picture. The composer's attach button opens a picker for
 
 The server re-checks everything: it sniffs the real type from the bytes rather than the declared one, accepts only PNG, JPEG or WebP, caps the decoded picture at 320KB and the canvas at 4096 pixels per side, and rate limits pictures per owner. The picture is stored on the message row (`messages.image_mime`, `messages.image_data`) so a conversation reloads with it, and it is sent to the model as an image part, which `gpt-4.1-mini` can read. Only the two most recent pictures are replayed into the history, and one conversation load carries at most the newest 24 pictures, so a long conversation with photos does not grow without limit. Older pictures keep their place in the conversation with a short "not loaded" note.
 
-Generating pictures is not part of the app.
+## Generated pictures
+
+The chat model cannot draw, so generating one is an explicit choice: the wand button in the composer (next to the attach button) switches the next message into a picture prompt, with an Arabic banner saying so and a busy state while it draws. The prompt goes to `POST /api/conversations/:id/images`, which calls `gpt-image-2` through the AI Gateway's image endpoint with the same injected OpenAI client chat already uses, so no new secret is needed.
+
+One picture is 1024x1024 at `low` quality, JPEG at compression 80: about **$0.006 per picture** at the provider's published rate, before the prompt's few text input tokens, and roughly 180 credits on Netlify's AI meter. The picture is stored on the assistant message row in the same `image_mime` / `image_data` columns a sent picture uses, so it reloads with the conversation. There are no retries on the call, because a retried image request is billed twice for one picture.
+
+Cost control is strict, because generating bills far more than chatting: 6 pictures per hour per account, 10 per hour per IP, one in flight at a time, and a 600-character prompt cap. Both limits are spent before the gateway is reached, so a caller whose requests all fail still runs out. A policy refusal or a gateway error becomes a short Arabic message and writes nothing, so a failed attempt leaves no half conversation. The returned bytes go through the same sniffer and size caps as an uploaded picture.
 
 ## Setup
 

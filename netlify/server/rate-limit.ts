@@ -26,6 +26,10 @@ export const rules = {
   chat: { name: 'chat', limit: 24, windowMs: 5 * 60_000 },
   chatIp: { name: 'chatIp', limit: 48, windowMs: 5 * 60_000 },
   image: { name: 'image', limit: 20, windowMs: 15 * 60_000 },
+  // A generated picture costs money on every call, so its allowance is small and is spent before
+  // the gateway is reached: a caller that only ever gets errors still runs out.
+  imageGen: { name: 'imageGen', limit: 6, windowMs: 60 * 60_000 },
+  imageGenIp: { name: 'imageGenIp', limit: 10, windowMs: 60 * 60_000 },
   create: { name: 'create', limit: 20, windowMs: 60 * 60_000 },
   settings: { name: 'settings', limit: 40, windowMs: 60 * 60_000 },
   auth: { name: 'auth', limit: 12, windowMs: 10 * 60_000 },

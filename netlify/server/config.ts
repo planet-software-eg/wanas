@@ -27,3 +27,15 @@ export const MAX_SETTINGS_INSTRUCTIONS = 1500;
 export const MAX_BODY_BYTES = '16kb';
 
 export const model = 'gpt-4.1-mini';
+
+// Generated pictures. The chat model above cannot draw, so one explicit composer mode sends the
+// prompt to the AI Gateway's image endpoint instead. `gpt-image-2` at 1024x1024 / low quality /
+// JPEG 80 is the cheapest square setting that is still worth showing: about $0.006 per picture
+// at the provider's published rate, before the short prompt's few text input tokens.
+export const imageModel = 'gpt-image-2';
+export const IMAGE_GEN_SIZE = '1024x1024';
+export const IMAGE_GEN_QUALITY = 'low' as const;
+export const IMAGE_GEN_COMPRESSION = 80;
+export const MAX_IMAGE_PROMPT_CHARS = 600;
+// A picture takes far longer than a chat turn, so the request gets its own longer ceiling.
+export const IMAGE_GEN_TIMEOUT_MS = 120_000;
