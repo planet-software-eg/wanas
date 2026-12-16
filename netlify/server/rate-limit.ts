@@ -1,0 +1,31 @@
+type Bucket = { hits: number[]; };
+
+const buckets = new Map<string, Bucket>();
+const MAX_KEYS = 5000;
+
+export type Rule = { name: string; limit: number; windowMs: number };
+
+/** Sliding-window counter. Per-instance only: a cold start resets it. */
+export function hit(key: string, rule: Rule): { ok: boolean; retryAfter: number } {
+  const now = Date.now();
+  if (buckets.size > MAX_KEYS) buckets.clear();
+  const bucket = buckets.get(key) ?? { hits: [] };
+  bucket.hits = bucket.hits.filter(t => now - t < rule.windowMs);
+  if (bucket.hits.length >= rule.limit) {
+    buckets.set(key, bucket);
+    const oldest = bucket.hits[0] ?? now;
+    return { ok: false, retryAfter: Math.max(1, Math.ceil((rule.windowMs - (now - oldest)) / 1000)) };
+  }
+  bucket.hits.push(now);
+  buckets.set(key, bucket);
+  return { ok: true, retryAfter: 0 };
+}
+
+export const rules = {
+  api: { name: 'api', limit: 240, windowMs: 60_000 },
+  chat: { name: 'chat', limit: 24, windowMs: 5 * 60_000 },
+  chatIp: { name: 'chatIp', limit: 48, windowMs: 5 * 60_000 },
+  create: { name: 'create', limit: 20, windowMs: 60 * 60_000 },
+  settings: { name: 'settings', limit: 40, windowMs: 60 * 60_000 },
+  auth: { name: 'auth', limit: 12, windowMs: 10 * 60_000 },
+} satisfies Record<string, Rule>;

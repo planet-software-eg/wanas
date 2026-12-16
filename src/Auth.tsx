@@ -1,0 +1,180 @@
+import {useCallback, useEffect, useRef, useState} from 'react';
+import {LogOut, ShieldCheck, UserRound} from 'lucide-react';
+
+export type Profile = {name: string; email: string; picture: string};
+export type Session = {googleClientId: string | null; signedIn: boolean; profile: Profile | null};
+
+type GoogleAccounts = {
+  accounts: {
+    id: {
+      initialize: (options: Record<string, unknown>) => void;
+      renderButton: (element: HTMLElement, options: Record<string, unknown>) => void;
+    };
+  };
+};
+
+declare global {
+  interface Window {
+    google?: GoogleAccounts;
+  }
+}
+
+const SCRIPT_ID = 'wanas-gsi';
+
+/** Loads Google Identity Services once and renders the official sign-in button. */
+export function GoogleSignIn({clientId, dark, onSignedIn, label = 'متابعة بجوجل'}: {
+  clientId: string;
+  dark: boolean;
+  onSignedIn: (profile: Profile) => void;
+  label?: string;
+}) {
+  const holder = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const exchange = useCallback(async (credential: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/auth/google', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({credential}),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new Error((body as {error?: string} | null)?.error || 'تعذّر تسجيل الدخول.');
+      onSignedIn((body as {profile: Profile}).profile);
+    } catch (e) {
+      setError((e as Error).message || 'تعذّر تسجيل الدخول. جرّب تاني.');
+    } finally {
+      setBusy(false);
+    }
+  }, [onSignedIn]);
+
+  useEffect(() => {
+    if (!clientId) return;
+    let cancelled = false;
+
+    const render = () => {
+      if (cancelled || !window.google || !holder.current) return;
+      window.google.accounts.id.initialize({
+        client_id: clientId,
+        ux_mode: 'popup',
+        auto_select: false,
+        cancel_on_tap_outside: true,
+        callback: (response: {credential?: string}) => {
+          if (response.credential) void exchange(response.credential);
+        },
+      });
+      holder.current.replaceChildren();
+      window.google.accounts.id.renderButton(holder.current, {
+        type: 'standard',
+        theme: dark ? 'filled_black' : 'outline',
+        size: 'large',
+        text: 'signin_with',
+        shape: 'pill',
+        logo_alignment: 'center',
+        locale: 'ar',
+        width: 280,
+      });
+      setReady(true);
+    };
+
+    const existing = document.getElementById(SCRIPT_ID) as HTMLScriptElement | null;
+    if (window.google?.accounts?.id) {
+      render();
+    } else if (existing) {
+      existing.addEventListener('load', render, {once: true});
+      existing.addEventListener('error', () => setFailed(true), {once: true});
+    } else {
+      const script = document.createElement('script');
+      script.id = SCRIPT_ID;
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      script.addEventListener('load', render, {once: true});
+      script.addEventListener('error', () => setFailed(true), {once: true});
+      document.head.appendChild(script);
+    }
+    return () => { cancelled = true; };
+  }, [clientId, dark, exchange]);
+
+  if (failed) {
+    return <p className="auth-note">تعذّر تحميل تسجيل الدخول بجوجل. جرّب تحديث الصفحة أو افتحها من متصفح تاني.</p>;
+  }
+
+  return (
+    <div className="google-signin">
+      <div className="google-slot" ref={holder} aria-label={label} />
+      {!ready && !failed && <span className="auth-note">بنحمّل تسجيل الدخول…</span>}
+      {busy && <span className="auth-note">بنتحقق من حسابك…</span>}
+      {error && <span className="auth-error" role="alert">{error}</span>}
+    </div>
+  );
+}
+
+export function AccountBadge({profile, clientId, onSignedOut}: {
+  profile: Profile | null;
+  clientId: string | null;
+  onSignedOut: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const signOut = async () => {
+    setBusy(true);
+    try {
+      await fetch('/api/auth/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+      onSignedOut();
+    } finally {
+      setBusy(false);
+      setOpen(false);
+    }
+  };
+
+  if (!profile) {
+    return (
+      <div className="account guest">
+        <span className="avatar"><UserRound size={17}/></span>
+        <span className="account-copy"><b>زائر</b><small>محادثاتك على الجهاز ده</small></span>
+        {!clientId && <span className="account-hint">سجّل بجوجل قريبًا</span>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="account signed">
+      <button className="account-button" onClick={() => setOpen(!open)} aria-expanded={open} aria-label="حسابك">
+        <span className="avatar photo">{profile.picture ? <img src={profile.picture} alt="" referrerPolicy="no-referrer"/> : <UserRound size={17}/>}</span>
+        <span className="account-copy"><b>{profile.name || 'حسابك'}</b><small>{profile.email}</small></span>
+      </button>
+      {open && (
+        <div className="account-menu" role="menu">
+          <span className="account-menu-head"><ShieldCheck size={15}/> مسجّل الدخول بجوجل</span>
+          <button onClick={signOut} disabled={busy} role="menuitem"><LogOut size={15}/>{busy ? 'بنخرج…' : 'تسجيل الخروج'}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function SignInPanel({clientId, dark, onSignedIn}: {
+  clientId: string | null;
+  dark: boolean;
+  onSignedIn: (profile: Profile) => void;
+}) {
+  return (
+    <div className="signin-panel">
+      <div className="signin-copy">
+        <ShieldCheck size={17}/>
+        <div>
+          <b>سجّل بجوجل تحتفظ بمحادثاتك</b>
+          <p>{clientId ? 'هتلاقي كل محادثاتك على أي جهاز تدخل منه، وإعداداتك معاك.' : 'تسجيل الدخول بيتفعّل أول ما المطوّر يضيف معرّف جوجل. لحد ساعتها، محادثاتك محفوظة على المتصفح ده.'}</p>
+        </div>
+      </div>
+      {clientId && <GoogleSignIn clientId={clientId} dark={dark} onSignedIn={onSignedIn}/>}
+    </div>
+  );
+}
