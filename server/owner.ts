@@ -1,6 +1,6 @@
 import { eq, or, sql } from 'drizzle-orm';
-import { db } from '../../db/index.js';
-import { preferences } from '../../db/schema.js';
+import { db } from '../db/index.js';
+import { preferences } from '../db/schema.js';
 import { ownerEmail } from './config.js';
 import { accountOwner } from './accounts.js';
 

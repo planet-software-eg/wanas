@@ -1,6 +1,6 @@
 import { desc, eq, inArray, sql } from 'drizzle-orm';
-import { db } from '../../db/index.js';
-import { conversations, preferences } from '../../db/schema.js';
+import { db } from '../db/index.js';
+import { conversations, preferences } from '../db/schema.js';
 import type { DashboardAccount, DashboardSummary } from './owner-dashboard.js';
 import { marksOwner, readOwnerRecord } from './owner.js';
 

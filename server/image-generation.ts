@@ -4,7 +4,7 @@ import { readImage, type StoredImage } from './images.js';
 
 /**
  * Generated pictures. The chat model cannot draw, so the composer has an explicit button that
- * sends one message to the AI Gateway's image endpoint instead of the chat endpoint. Everything
+ * sends one message to the configured image model instead of the chat endpoint. Everything
  * here is deliberately narrow: one prompt, one small picture, one billed call, and a bounded
  * amount of picture data on the way back into the same `image_mime` / `image_data` columns.
  */

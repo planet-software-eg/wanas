@@ -1,0 +1,37 @@
+# Render blueprint. In Render: New → Blueprint, pick this repo and the `portable` branch,
+# then fill the values marked sync:false in the dashboard. No Netlify services involved.
+services:
+  - type: web
+    name: wanas
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: portable
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: AUTO_MIGRATE
+        value: "1"
+      # Postgres connection string (Supabase, Neon, Render Postgres...). Required.
+      - key: DATABASE_URL
+        sync: false
+      # Any OpenAI-compatible provider. Groq works with just the key.
+      - key: AI_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_CHAT_MODEL
+        value: qwen/qwen3.8-27b
+      # Empty means no picture generation: the app says so in Arabic instead of failing.
+      - key: AI_IMAGE_MODEL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: OWNER_EMAIL
+        sync: false

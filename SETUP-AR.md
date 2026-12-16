@@ -8,21 +8,22 @@
 2. اضغط **Create credentials → OAuth client ID**.
 3. لو طلب منك، اظبط **OAuth consent screen** الأول: نوع **External**، واكتب اسم التطبيق (وَنس) وإيميلك.
 4. في نوع التطبيق اختار **Web application**.
-5. في **Authorized JavaScript origins** ضيف رابط موقعك على Netlify، مثال:
-   `https://your-site.netlify.app`
+5. في **Authorized JavaScript origins** ضيف رابط موقعك، مثال:
+   `https://wanas-xxxx.onrender.com`
    (لو عندك دومين خاص، ضيفه هو كمان. مفيش داعي تضيف Redirect URI.)
 6. اضغط **Create**، وانسخ **Client ID** (بينتهي بـ `.apps.googleusercontent.com`).
-7. في Netlify: **Site configuration → Environment variables → Add a variable**
+7. في لوحة الاستضافة (Render مثلًا): **Environment → Add Environment Variable**
    الاسم: `GOOGLE_CLIENT_ID`
    القيمة: الـ Client ID اللي نسخته.
-8. اعمل Deploy جديد للموقع (Deploys → Deploy site، أو ارفع المشروع تاني).
+8. اعمل Deploy جديد للموقع من لوحة الاستضافة.
 
 بعد كده هتلاقي زرار «متابعة بجوجل» في صفحة الترحيب وفي الشريط الجانبي.
 لو الزرار مش ظاهر، يبقى المتغير مش واصل للسيرفر: راجع الاسم بالظبط `GOOGLE_CLIENT_ID` واعمل Deploy تاني.
 
 ملاحظات:
 - معرّف العميل ده مش سر، عادي يظهر في المتصفح. مفيش Client Secret في المشروع خالص.
-- لو بتجرّب على `localhost`، ضيف `http://localhost:8889` كـ Authorized JavaScript origin كمان.
+- لو بتجرّب على `localhost`، ضيف `http://localhost:5173` كـ Authorized JavaScript origin كمان.
+- خطوات النشر كاملة (الداتابيز والمتغيرات) في `DEPLOY-AR.md`.
 
 ---
 
@@ -32,7 +33,7 @@
 
 لو عايز تحدد المالك بإيميل معيّن (مثلًا لو عايز المالك يبقى إيميل تاني غير أول حساب):
 
-1. في Netlify: **Site configuration → Environment variables → Add a variable**
+1. في لوحة الاستضافة: **Environment → Add Environment Variable**
    الاسم: `OWNER_EMAIL`
    القيمة: إيميل المالك.
 2. اعمل Deploy جديد.

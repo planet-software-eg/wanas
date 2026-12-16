@@ -1,4 +1,4 @@
-import { createPublicKey, verify as verifySignature } from 'node:crypto';
+import { createPublicKey, verify as verifySignature, type JsonWebKey as NodeJsonWebKey } from 'node:crypto';
 
 export type Jwk = { kid?: string; kty?: string; n?: string; e?: string };
 export type GoogleClaims = { sub: string; email: string; name: string; picture: string };
@@ -46,7 +46,7 @@ export function verifyTokenWithKeys(credential: unknown, keys: Jwk[], audience: 
   let signed = false;
   for (const jwk of candidates) {
     try {
-      const key = createPublicKey({ key: jwk as JsonWebKey, format: 'jwk' });
+      const key = createPublicKey({ key: jwk as unknown as NodeJsonWebKey, format: 'jwk' });
       if (verifySignature('RSA-SHA256', signingInput, key, signature)) { signed = true; break; }
     } catch { /* wrong key, try the next one */ }
   }

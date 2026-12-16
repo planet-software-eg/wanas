@@ -13,5 +13,5 @@
     "isolatedModules": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src", "shared", "db", "netlify/server"]
+  "include": ["src", "shared", "db", "server", "test"]
 }

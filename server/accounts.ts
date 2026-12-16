@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { db } from '../../db/index.js';
-import { preferences } from '../../db/schema.js';
+import { db } from '../db/index.js';
+import { preferences } from '../db/schema.js';
 import { displayNameFromEmail } from './passwords.js';
 
 /**

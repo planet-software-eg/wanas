@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { db } from '../../db/index.js';
-import { preferences } from '../../db/schema.js';
+import { db } from '../db/index.js';
+import { preferences } from '../db/schema.js';
 import { SESSION_TTL_SECONDS } from './config.js';
 import { verifyGoogleIdToken } from './google-token.js';
 

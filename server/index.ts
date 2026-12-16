@@ -1,17 +1,19 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import express from 'express';
-import OpenAI from 'openai';
 import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { and, eq, desc, asc } from 'drizzle-orm';
-import { db } from '../../db/index.js';
-import { conversations, messages, preferences } from '../../db/schema.js';
-import { defaults, validSettings } from '../../shared/settings.js';
+import { db, pool } from '../db/index.js';
+import { conversations, messages, preferences } from '../db/schema.js';
+import { defaults, validSettings } from '../shared/settings.js';
 import {
   MAX_BODY_BYTES, MAX_HISTORY_IMAGES, MAX_IMAGE_BODY_BYTES, MAX_LOADED_PICTURE_BYTES,
-  MAX_LOADED_PICTURES, MAX_MESSAGE_CHARS, SESSION_COOKIE, SESSION_TTL_SECONDS, IMAGE_GEN_TIMEOUT_MS,
+  MAX_LOADED_PICTURES, MAX_MESSAGE_CHARS, SESSION_COOKIE, SESSION_TTL_SECONDS,
   googleClientId, isProduction, model,
 } from './config.js';
 import { imageDataUrl, readImage, type StoredImage } from './images.js';
 import { generatePicture, readImagePrompt } from './image-generation.js';
+import { chatClient, imageClient } from './ai.js';
 import {
   createSession, destroySession, googleOwner, guestOwner, newToken, readSession, sessionExpiry,
   verifyGoogleIdToken, type Identity,
@@ -49,11 +51,12 @@ const AR = {
   imageRefused: 'مش هقدر أعمل الصورة دي. جرّب توصيف تاني.',
   imageFailed: 'تعذّر توليد الصورة. حاول تاني بعد شوية.',
   imageOff: 'توليد الصور مش متظبط على السيرفر لسه.',
+  aiOff: 'المساعد الذكي مش متظبط على السيرفر لسه. جرّب تاني بعد شوية.',
 };
 
+/** The caller's address, from the proxy the host puts in front of us. */
 const clientIp = (req: express.Request) =>
-  (req.headers['x-nf-client-connection-ip'] as string | undefined)?.split(',')[0]?.trim()
-  || (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim()
+  (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim()
   || req.ip
   || 'unknown';
 
@@ -101,6 +104,21 @@ const limited = (req: express.Request, res: express.Response, rule: Rule, scope:
   res.status(429).json({ error: AR.tooMany });
   return false;
 };
+
+/* ---------- health ---------- */
+
+// For the host's health check: it is registered before the API limiter and the session
+// middleware, so a probe costs one query and never creates a session row.
+app.get('/api/health', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  try {
+    await pool.query('select 1');
+    res.json({ ok: true, uptime: Math.round(process.uptime()) });
+  } catch (error) {
+    console.error('[wanas] health', (error as Error).message);
+    res.status(503).json({ ok: false });
+  }
+});
 
 /* ---------- baseline hardening for every API response ---------- */
 
@@ -372,6 +390,9 @@ const cleanText = (value: string) => value.replace(/[\u0000-\u0008\u000b\u000c\u
 
 app.post('/api/conversations/:id/messages', async (req, res) => {
   const identity = identityOf(req);
+  // No provider key means no answer at all, so say so before anything is written.
+  const client = chatClient();
+  if (!client) { res.status(503).json({ error: AR.aiOff }); return; }
   if (!limited(req, res, rules.chat, identity.owner)) return;
   if (!limited(req, res, rules.chatIp, clientIp(req))) return;
 
@@ -448,7 +469,6 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
     send({ user: userMessage });
 
     try {
-      const client = new OpenAI({ timeout: 90_000, maxRetries: 1 });
       const turn: ChatCompletionMessageParam = image
         ? {
           role: 'user',
@@ -493,6 +513,9 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
 
 app.post('/api/conversations/:id/images', async (req, res) => {
   const identity = identityOf(req);
+  // A provider with no image model cannot draw at all: answer in Arabic instead of calling it.
+  const client = imageClient();
+  if (!client) { res.status(503).json({ error: AR.imageOff }); return; }
   // Generating bills far more than chatting, so both allowances are small, and both are spent
   // before the gateway is reached: a caller whose requests all fail still runs out of quota.
   if (!limited(req, res, rules.imageGen, identity.owner)) return;
@@ -513,15 +536,6 @@ app.post('/api/conversations/:id/images', async (req, res) => {
   res.on('close', () => { if (!res.writableEnded) abort.abort(); });
 
   try {
-    let client: OpenAI;
-    try {
-      // No retries: one retried image request would be billed twice for a single picture.
-      client = new OpenAI({ timeout: IMAGE_GEN_TIMEOUT_MS, maxRetries: 0 });
-    } catch {
-      res.status(503).json({ error: AR.imageOff });
-      return;
-    }
-
     const result = await generatePicture(client, read.prompt, abort.signal);
     if ('problem' in result) {
       // Nothing is stored on a failure, so a refused or broken attempt leaves no half conversation.
@@ -552,6 +566,46 @@ app.post('/api/conversations/:id/images', async (req, res) => {
 });
 
 app.use('/api', (req, res) => { res.status(404).json({ error: AR.notFound }); });
+
+/* ---------- the client, served from the same origin as /api ---------- */
+
+/**
+ * The Vite build is served by this same process, so the client's relative `/api/...` calls keep
+ * working with no second host, no proxy and no CORS. `CLIENT_DIR` exists for a deployment that
+ * puts the build somewhere else; the default is `dist/` next to the process.
+ */
+const clientDir = (process.env.CLIENT_DIR || '').trim() || join(process.cwd(), 'dist');
+
+// The same page headers the static host used to add, now part of the app. The CSP is what lets
+// Google's sign-in script and avatars load while everything else stays first-party.
+const PAGE_HEADERS: [string, string][] = [
+  ['X-Content-Type-Options', 'nosniff'],
+  ['X-Frame-Options', 'DENY'],
+  ['Referrer-Policy', 'strict-origin-when-cross-origin'],
+  ['Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()'],
+  ['Cross-Origin-Opener-Policy', 'same-origin-allow-popups'],
+  ['Content-Security-Policy', "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://*.googleusercontent.com https://lh3.googleusercontent.com; connect-src 'self' https://accounts.google.com; frame-src https://accounts.google.com; manifest-src 'self'"],
+];
+
+app.use((_req, res, next) => {
+  for (const [name, value] of PAGE_HEADERS) res.setHeader(name, value);
+  next();
+});
+
+if (existsSync(join(clientDir, 'index.html'))) {
+  // Vite fingerprints every file under /assets, so those are safe to cache forever.
+  app.use('/assets', express.static(join(clientDir, 'assets'), { index: false, immutable: true, maxAge: '1y' }));
+  app.use(express.static(clientDir, { index: false, maxAge: '1h' }));
+  // Any other page is the single-page app: the client routes on the hash, so index.html is right.
+  app.use((req, res, next) => {
+    if ((req.method !== 'GET' && req.method !== 'HEAD') || !req.accepts('html')) { next(); return; }
+    res.sendFile(join(clientDir, 'index.html'), error => { if (error) next(); });
+  });
+} else {
+  console.warn(`[wanas] no client build in ${clientDir}: serving the API only`);
+}
+
+app.use((_req, res) => { res.status(404).json({ error: AR.notFound }); });
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const requestId = Math.random().toString(36).slice(2, 10);
