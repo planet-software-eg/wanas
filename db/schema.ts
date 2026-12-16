@@ -5,7 +5,9 @@ export const conversations = pgTable('conversations', {
 }, t => [index('conversations_owner_idx').on(t.owner)]);
 export const messages = pgTable('messages', {
  id: uuid().primaryKey().defaultRandom(), conversationId: uuid('conversation_id').notNull().references(()=>conversations.id,{onDelete:'cascade'}),
- role: text().notNull(), content: text().notNull(), createdAt: timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),
+ role: text().notNull(), content: text().notNull(),
+ imageMime: text('image_mime'), imageData: text('image_data'),
+ createdAt: timestamp('created_at',{withTimezone:true}).notNull().defaultNow(),
 }, t => [index('messages_conversation_idx').on(t.conversationId)]);
 
 export const preferences = pgTable('preferences', {

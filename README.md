@@ -1,6 +1,6 @@
 # وَنس
 
-Arabic, right-to-left AI chat: streamed answers, saved conversations, search, deletion, suggested prompts, dark mode, responsive mobile layout, and email or Google sign-in.
+Arabic, right-to-left AI chat: streamed answers, saved conversations, picture attachments, search, deletion, suggested prompts, dark mode, responsive mobile layout, and email or Google sign-in.
 
 Built with React 19, TypeScript, Vite, Lucide icons, Express on Netlify Server, OpenAI through Netlify AI Gateway, and Netlify Database with Drizzle ORM.
 
@@ -13,6 +13,14 @@ Two ways in, both server-side.
 **Google.** The browser receives a signed Google ID token and posts it to `POST /api/auth/google`, where the server verifies the RS256 signature against Google's published keys and checks issuer, audience, expiry and subject before creating a session. No client secret is involved and no Google token is trusted by the browser alone. The button only renders once a client ID is configured; the route itself stays in place.
 
 Sessions are server-side rows (stored in the existing `preferences` table under a reserved `__sess__:` key prefix) referenced by a random 256-bit HttpOnly cookie. A session record names its provider, which decides the owner it resolves to: `g:<sha256(google sub)>` for Google, `a:<sha256(email)>` for a password account, `sha256(cookie token)` for a guest. Signing out deletes the row, so the old cookie stops working. Guests keep the anonymous browser identity, so the app still works before anyone signs in.
+
+## Pictures
+
+A message can carry one picture. The composer's attach button opens a picker for PNG, JPEG or WebP; the chosen file is downscaled in the browser (longest side 1280, WebP with a JPEG fallback) and re-encoded, which also strips its EXIF tags. A thumbnail with a remove button shows what will be sent, and the picture appears in the bubble with its message.
+
+The server re-checks everything: it sniffs the real type from the bytes rather than the declared one, accepts only PNG, JPEG or WebP, caps the decoded picture at 320KB and the canvas at 4096 pixels per side, and rate limits pictures per owner. The picture is stored on the message row (`messages.image_mime`, `messages.image_data`) so a conversation reloads with it, and it is sent to the model as an image part, which `gpt-4.1-mini` can read. Only the two most recent pictures are replayed into the history, so a long conversation with photos does not grow without limit.
+
+Generating pictures is not part of the app.
 
 ## Setup
 

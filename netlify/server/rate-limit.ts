@@ -25,6 +25,7 @@ export const rules = {
   api: { name: 'api', limit: 240, windowMs: 60_000 },
   chat: { name: 'chat', limit: 24, windowMs: 5 * 60_000 },
   chatIp: { name: 'chatIp', limit: 48, windowMs: 5 * 60_000 },
+  image: { name: 'image', limit: 20, windowMs: 15 * 60_000 },
   create: { name: 'create', limit: 20, windowMs: 60 * 60_000 },
   settings: { name: 'settings', limit: 40, windowMs: 60 * 60_000 },
   auth: { name: 'auth', limit: 12, windowMs: 10 * 60_000 },

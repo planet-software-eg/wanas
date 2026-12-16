@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
-  ArrowLeft, ArrowUpLeft, BookOpen, CheckCheck, Code2, Info, Lightbulb, MessageCircle, MoreHorizontal,
+  ArrowLeft, ArrowUpLeft, BookOpen, CheckCheck, Code2, ImagePlus, Info, Lightbulb, MessageCircle, MoreHorizontal,
   PanelRightClose, PenLine, Plus, Search, Settings2, ShieldCheck, Sparkles, Trash2, X,
 } from 'lucide-react';
 import './style.css';
@@ -10,7 +10,59 @@ import {AccountBadge, GoogleSignIn, SignInPanel, type Profile, type Provider, ty
 import {defaults, formatDate, type Settings} from '../shared/settings';
 
 type Chat = {id: string; title: string; updatedAt: string};
-type Msg = {id: string; role: string; content: string; createdAt?: string};
+type Msg = {id: string; role: string; content: string; createdAt?: string; imageMime?: string | null; imageData?: string | null};
+
+type Picture = {mime: string; data: string; preview: string};
+
+/* ---------- attached pictures: downscaled in the browser before they ever leave it ---------- */
+
+const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+const PICTURE_MAX_FILE = 12 * 1024 * 1024;
+const PICTURE_SIDE = 1280;
+// The server refuses anything over 320KB decoded, so aim comfortably under it.
+const PICTURE_MAX_BASE64 = 300_000;
+
+const readBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+  reader.onerror = () => reject(new Error('read'));
+  reader.readAsDataURL(blob);
+});
+
+const encode = (canvas: HTMLCanvasElement, type: string) =>
+  new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, 0.82));
+
+/** Resizes and re-encodes a chosen file so one photo cannot bloat a conversation or a request. */
+async function shrinkPicture(file: File): Promise<{mime: string; data: string}> {
+  // EXIF rotation is applied here and the metadata itself is dropped by re-encoding,
+  // so a phone photo arrives upright and without its GPS tags.
+  const bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'});
+  try {
+    let side = PICTURE_SIDE;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('canvas');
+      // Transparent PNGs get a white bed so the picture stays readable in a bubble.
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      for (const type of ['image/webp', 'image/jpeg']) {
+        const blob = await encode(canvas, type);
+        if (!blob || !blob.type.startsWith('image/')) continue;
+        const data = await readBase64(blob);
+        if (data && data.length <= PICTURE_MAX_BASE64) return {mime: blob.type, data};
+      }
+      side = Math.round(side * 0.7);
+    }
+  } finally {
+    bitmap.close();
+  }
+  throw new Error('large');
+}
 
 const starters = [
   {icon: PenLine, title: 'اكتبها بطريقتك', sub: 'من أول فكرة لآخر سطر', prompt: 'ساعدني أكتب محتوى إبداعي. اسألني أولًا عن الموضوع والجمهور.'},
@@ -60,6 +112,8 @@ function App() {
   const [info, setInfo] = useState(false);
   const [filter, setFilter] = useState('all');
   const [session, setSession] = useState<Session | null>(null);
+  const [picture, setPicture] = useState<Picture | null>(null);
+  const [pictureBusy, setPictureBusy] = useState(false);
 
   const [settings, setSettings] = useState<Settings>({...defaults});
   const [settingsLoading, setSettingsLoading] = useState(true);
@@ -69,6 +123,7 @@ function App() {
 
   const bottom = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const file = useRef<HTMLInputElement>(null);
   const loadVersion = useRef(0);
 
   const dark = settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
@@ -162,19 +217,42 @@ function App() {
     setActive(null);
     setMsgs([]);
     setDraft('');
+    setPicture(null);
     setError('');
     setMobile(false);
     setLoading(false);
     input.current?.focus();
   };
 
+  const attach = async (chosen: File | undefined) => {
+    if (!chosen) return;
+    if (!PICTURE_TYPES.includes(chosen.type)) { setError('اختار صورة PNG أو JPG أو WebP.'); return; }
+    if (chosen.size > PICTURE_MAX_FILE) { setError('الصورة كبيرة أوي. جرّب صورة أصغر من ١٢ ميجابايت.'); return; }
+    setPictureBusy(true);
+    setError('');
+    try {
+      const image = await shrinkPicture(chosen);
+      setPicture({...image, preview: `data:${image.mime};base64,${image.data}`});
+    } catch {
+      setError('تعذّر تجهيز الصورة دي. جرّب صورة تانية.');
+    } finally {
+      setPictureBusy(false);
+      if (file.current) file.current.value = '';
+    }
+  };
+
   const send = async (value = draft) => {
-    if (!value.trim() || busy || loading) return;
+    if ((!value.trim() && !picture) || busy || loading || pictureBusy) return;
+    const attached = picture;
     setBusy(true);
     setError('');
     setDraft('');
+    setPicture(null);
     let id = active;
-    const optimistic: Msg = {id: 'pending-user', role: 'user', content: value, createdAt: new Date().toISOString()};
+    const optimistic: Msg = {
+      id: 'pending-user', role: 'user', content: value, createdAt: new Date().toISOString(),
+      imageMime: attached?.mime ?? null, imageData: attached?.data ?? null,
+    };
     setMsgs(m => [...m, optimistic]);
     try {
       if (!id) {
@@ -185,7 +263,7 @@ function App() {
       const response = await fetch(`/api/conversations/${id}/messages`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({content: value}),
+        body: JSON.stringify(attached ? {content: value, image: {mime: attached.mime, data: attached.data}} : {content: value}),
       });
       if (!response.ok || !response.body) {
         const body = await response.json().catch(() => null);
@@ -221,6 +299,7 @@ function App() {
     } catch (e) {
       setError((e as Error).message);
       setDraft(value);
+      setPicture(attached);
       setMsgs(m => m.filter(x => x.id !== 'pending-user' && x.id !== 'stream'));
     } finally {
       setBusy(false);
@@ -399,7 +478,14 @@ function App() {
                       <div key={message.id} className={'message ' + message.role}>
                         {message.role === 'assistant' && <Logo small/>}
                         <div className="bubble">
-                          <div dir="auto">{message.content}</div>
+                          {message.imageMime && message.imageData && (
+                            <img
+                              className="bubble-picture"
+                              src={`data:${message.imageMime};base64,${message.imageData}`}
+                              alt="صورة مرفقة"
+                            />
+                          )}
+                          {message.content && <div dir="auto">{message.content}</div>}
                           <div className="message-meta">
                             {settings.showTime && (message.createdAt ? formatDate(message.createdAt, settings, true) : 'الآن')}
                             {message.role === 'user' && <CheckCheck size={14}/>}
@@ -425,12 +511,37 @@ function App() {
                 <button onClick={() => setError('')} aria-label="إغلاق الخطأ"><X size={14}/></button>
               </div>
             )}
+            {picture && (
+              <div className="picture-preview">
+                <img src={picture.preview} alt="معاينة الصورة المرفقة"/>
+                <button type="button" className="picture-remove" onClick={() => setPicture(null)} aria-label="إزالة الصورة">
+                  <X size={14}/>
+                </button>
+              </div>
+            )}
             <form className="composer" onSubmit={e => { e.preventDefault(); void send(); }}>
               <span className="composer-spark"><Sparkles size={21}/></span>
+              <input
+                ref={file}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                hidden
+                onChange={e => void attach(e.target.files?.[0])}
+              />
+              <button
+                type="button"
+                className="attach"
+                onClick={() => file.current?.click()}
+                disabled={busy || loading || pictureBusy}
+                aria-label="إرفاق صورة"
+                title="إرفاق صورة"
+              >
+                {pictureBusy ? <span className="sending"/> : <ImagePlus size={20}/>}
+              </button>
               <textarea
                 ref={input}
                 rows={1}
-                placeholder="اكتب اللي في بالك…"
+                placeholder={picture ? 'اكتب سؤالك عن الصورة… (اختياري)' : 'اكتب اللي في بالك…'}
                 value={draft}
                 maxLength={4000}
                 aria-label="رسالتك"
@@ -443,7 +554,7 @@ function App() {
                   }
                 }}
               />
-              <button type="submit" className="send" disabled={!draft.trim() || busy || loading} aria-label="إرسال الرسالة">
+              <button type="submit" className="send" disabled={(!draft.trim() && !picture) || busy || loading || pictureBusy} aria-label="إرسال الرسالة">
                 {busy ? <span className="sending"/> : <ArrowLeft size={23}/>}
               </button>
             </form>

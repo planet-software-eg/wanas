@@ -13,6 +13,13 @@ export const SESSION_COOKIE = 'wanas_session';
 export const LEGACY_COOKIE = 'wanas_session';
 
 export const MAX_MESSAGE_CHARS = 4000;
+
+// Attached pictures: the browser downscales before upload, and the server re-checks these
+// caps so a crafted request cannot store or replay something far larger.
+export const MAX_IMAGE_BYTES = 320_000;
+export const MAX_IMAGE_BODY_BYTES = '1mb';
+export const MAX_IMAGE_SIDE = 4096;
+export const MAX_HISTORY_IMAGES = 2;
 export const MAX_SETTINGS_INSTRUCTIONS = 1500;
 export const MAX_BODY_BYTES = '16kb';
 

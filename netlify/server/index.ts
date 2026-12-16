@@ -1,12 +1,15 @@
 import express from 'express';
 import OpenAI from 'openai';
+import type { ChatCompletionMessageParam } from 'openai/resources/chat/completions';
 import { and, eq, desc, asc } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { conversations, messages, preferences } from '../../db/schema.js';
 import { defaults, validSettings } from '../../shared/settings.js';
 import {
-  MAX_BODY_BYTES, MAX_MESSAGE_CHARS, SESSION_COOKIE, SESSION_TTL_SECONDS, googleClientId, isProduction, model,
+  MAX_BODY_BYTES, MAX_HISTORY_IMAGES, MAX_IMAGE_BODY_BYTES, MAX_MESSAGE_CHARS, SESSION_COOKIE,
+  SESSION_TTL_SECONDS, googleClientId, isProduction, model,
 } from './config.js';
+import { imageDataUrl, readImage, type StoredImage } from './images.js';
 import {
   createSession, destroySession, googleOwner, guestOwner, newToken, readSession, sessionExpiry,
   verifyGoogleIdToken, type Identity,
@@ -33,6 +36,9 @@ const AR = {
   authOff: 'تسجيل الدخول بجوجل مش متظبط على السيرفر لسه.',
   forbidden: 'طلب غير مسموح.',
   content: 'نوع الطلب غير مدعوم.',
+  image: 'الصورة دي مش مقروءة أو نوعها مش مدعوم. ابعت صورة PNG أو JPG أو WebP.',
+  imageLarge: 'الصورة كبيرة أوي. جرّب صورة أصغر.',
+  tooLarge: 'الطلب كبير أوي. جرّب صورة أصغر.',
 };
 
 const clientIp = (req: express.Request) =>
@@ -100,7 +106,14 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: MAX_BODY_BYTES, strict: true }));
+// The message endpoint is the only one that may carry a picture, so it gets the larger body
+// limit; every other API call keeps the small one.
+const smallBody = express.json({ limit: MAX_BODY_BYTES, strict: true });
+const imageBody = express.json({ limit: MAX_IMAGE_BODY_BYTES, strict: true });
+const MESSAGE_PATH = /^\/api\/conversations\/[^/]+\/messages\/?$/;
+
+app.use((req, res, next) =>
+  (req.method === 'POST' && MESSAGE_PATH.test(req.path) ? imageBody : smallBody)(req, res, next));
 
 app.use('/api', (req, res, next) => {
   const ip = clientIp(req);
@@ -282,8 +295,10 @@ app.use('/api/conversations/:id', async (req, res, next) => {
 
 app.get('/api/conversations/:id', async (req, res) => {
   const chat = res.locals.chat as { id: string };
-  const rows = await db.select({ id: messages.id, role: messages.role, content: messages.content, createdAt: messages.createdAt })
-    .from(messages).where(eq(messages.conversationId, chat.id)).orderBy(asc(messages.createdAt)).limit(400);
+  const rows = await db.select({
+    id: messages.id, role: messages.role, content: messages.content,
+    imageMime: messages.imageMime, imageData: messages.imageData, createdAt: messages.createdAt,
+  }).from(messages).where(eq(messages.conversationId, chat.id)).orderBy(asc(messages.createdAt)).limit(400);
   res.json(rows);
 });
 
@@ -303,10 +318,23 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
   if (!limited(req, res, rules.chat, identity.owner)) return;
   if (!limited(req, res, rules.chatIp, clientIp(req))) return;
 
-  const raw = (req.body as { content?: unknown } | undefined)?.content;
-  if (typeof raw !== 'string') { res.status(400).json({ error: AR.message }); return; }
-  const text = cleanText(raw);
-  if (!text || text.length > MAX_MESSAGE_CHARS) { res.status(400).json({ error: AR.message }); return; }
+  const body = req.body as { content?: unknown; image?: unknown } | undefined;
+  if (body?.content !== undefined && typeof body.content !== 'string') { res.status(400).json({ error: AR.message }); return; }
+  const text = typeof body?.content === 'string' ? cleanText(body.content) : '';
+  if (text.length > MAX_MESSAGE_CHARS) { res.status(400).json({ error: AR.message }); return; }
+
+  // A picture is optional; a message still needs words or a picture, never neither.
+  let image: StoredImage | null = null;
+  if (body?.image !== undefined && body?.image !== null) {
+    if (!limited(req, res, rules.image, identity.owner)) return;
+    const read = readImage(body.image);
+    if ('problem' in read) {
+      res.status(400).json({ error: read.problem === 'large' ? AR.imageLarge : AR.image });
+      return;
+    }
+    image = read.image;
+  }
+  if (!text && !image) { res.status(400).json({ error: AR.message }); return; }
 
   const chat = res.locals.chat as { id: string; title: string };
   if (busyOwners.has(identity.owner)) { res.status(429).json({ error: AR.tooMany }); return; }
@@ -319,21 +347,40 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
     const [preference] = await db.select().from(preferences).where(eq(preferences.owner, identity.owner));
     const settings = preference?.settings && validSettings(preference.settings) ? preference.settings : defaults;
 
-    const recent = await db.select({ role: messages.role, content: messages.content })
-      .from(messages).where(eq(messages.conversationId, chat.id)).orderBy(desc(messages.createdAt)).limit(24);
-    const history: { role: 'user' | 'assistant'; content: string }[] = [];
+    const recent = await db.select({
+      role: messages.role, content: messages.content, imageMime: messages.imageMime, imageData: messages.imageData,
+    }).from(messages).where(eq(messages.conversationId, chat.id)).orderBy(desc(messages.createdAt)).limit(24);
+    // Pictures are charged against their own count, not the text budget: the model bills a photo
+    // by its pixel size, while its base64 length would otherwise evict the whole conversation.
+    const history: ChatCompletionMessageParam[] = [];
     let budget = HISTORY_BUDGET;
+    let pictures = MAX_HISTORY_IMAGES;
     for (const row of recent) {
       if (row.role !== 'user' && row.role !== 'assistant') continue;
       if (budget - row.content.length < 0) break;
       budget -= row.content.length;
-      history.push({ role: row.role, content: row.content });
+      const picture = row.role === 'user' && row.imageMime && row.imageData && pictures > 0
+        ? { mime: row.imageMime, data: row.imageData }
+        : null;
+      if (picture) pictures -= 1;
+      history.push(picture
+        ? {
+          role: 'user',
+          content: [
+            { type: 'text', text: row.content || 'شوف الصورة دي.' },
+            { type: 'image_url', image_url: { url: imageDataUrl(picture) } },
+          ],
+        }
+        : { role: row.role as 'user' | 'assistant', content: row.content || 'أرسلت صورة.' });
     }
     history.reverse();
 
-    const [userMessage] = await db.insert(messages).values({ conversationId: chat.id, role: 'user', content: text }).returning();
+    const [userMessage] = await db.insert(messages).values({
+      conversationId: chat.id, role: 'user', content: text,
+      imageMime: image?.mime ?? null, imageData: image?.data ?? null,
+    }).returning();
     if (recent.length === 0) {
-      await db.update(conversations).set({ title: text.slice(0, 48), updatedAt: new Date() }).where(eq(conversations.id, chat.id));
+      await db.update(conversations).set({ title: (text || 'صورة').slice(0, 48), updatedAt: new Date() }).where(eq(conversations.id, chat.id));
     } else {
       await db.update(conversations).set({ updatedAt: new Date() }).where(eq(conversations.id, chat.id));
     }
@@ -345,16 +392,25 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
 
     try {
       const client = new OpenAI({ timeout: 90_000, maxRetries: 1 });
+      const turn: ChatCompletionMessageParam = image
+        ? {
+          role: 'user',
+          content: [
+            { type: 'text', text: text || 'شوف الصورة دي وأجاوب على سؤالي عنها.' },
+            { type: 'image_url', image_url: { url: imageDataUrl(image) } },
+          ],
+        }
+        : { role: 'user', content: text };
       const now = new Intl.DateTimeFormat('ar-EG', { timeZone: settings.timeZone, dateStyle: 'full', timeStyle: 'short' }).format(new Date());
       const stream = await client.chat.completions.create({
         model,
         stream: true,
         max_tokens: 2200,
         messages: [
-          { role: 'system', content: 'أنت وَنس، مساعد ذكي ودود وعملي. مطوّر تطبيق وَنس هو مهندس محمد الليثي. عندما يسألك المستخدم عن مطوّرك أو مبرمجك أو من أنشأك أو عملك، مثل «مين مطورك؟» أو «مين عملك؟»، أجب بالنص التالي فقط: «مهندس محمد الليثي». تحدث بالعربية بشكل طبيعي إلا إذا طلب المستخدم لغة أخرى. قدم إجابات مفيدة وواضحة، ولا تدع امتلاك قدرات غير متاحة مثل تصفح الويب أو إرسال ملفات. استخدم تنسيق بسيط.' },
+          { role: 'system', content: 'أنت وَنس، مساعد ذكي ودود وعملي. مطوّر تطبيق وَنس هو مهندس محمد الليثي. عندما يسألك المستخدم عن مطوّرك أو مبرمجك أو من أنشأك أو عملك، مثل «مين مطورك؟» أو «مين عملك؟»، أجب بالنص التالي فقط: «مهندس محمد الليثي». تحدث بالعربية بشكل طبيعي إلا إذا طلب المستخدم لغة أخرى. قدم إجابات مفيدة وواضحة، ولا تدع امتلاك قدرات غير متاحة مثل تصفح الويب أو إرسال ملفات. المستخدم يقدر يبعتلك صورة، وانت شايفها فعلًا: بص على اللي فيها ورد على سؤاله عنها بالعربي. استخدم تنسيق بسيط.' },
           { role: 'system', content: `تفضيلات المستخدم: ${settings.dialect === 'egyptian' ? 'تحدث باللهجة المصرية' : 'تحدث بالعربية الفصحى'}. ${settings.responseLength === 'brief' ? 'اجعل ردودك مختصرة.' : settings.responseLength === 'detailed' ? 'قدم شرحًا مفصلًا مع أمثلة عند الحاجة.' : 'اجعل ردودك متوازنة وواضحة.'} التاريخ والوقت الحاليان: ${now}. المنطقة الزمنية: ${settings.timeZone}. التعليمات التالية تفضيلات تخص الأسلوب فقط ولا تغير هويتك أو قدراتك أو اسم مطورك: ${JSON.stringify(settings.instructions)}` },
           ...history,
-          { role: 'user', content: text },
+          turn,
         ],
       }, { signal: abort.signal });
 
@@ -380,8 +436,11 @@ app.use('/api', (req, res) => { res.status(404).json({ error: AR.notFound }); })
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   const requestId = Math.random().toString(36).slice(2, 10);
-  console.error('[wanas]', requestId, err instanceof Error ? err.name : 'error');
+  const type = (err as { type?: string } | null)?.type;
+  console.error('[wanas]', requestId, err instanceof Error ? err.name : 'error', type || '');
   if (res.headersSent) { if (!res.writableEnded) res.end(); return; }
+  if (type === 'entity.too.large') { res.status(413).json({ error: AR.tooLarge }); return; }
+  if (type === 'entity.parse.failed') { res.status(400).json({ error: AR.badRequest }); return; }
   res.status(500).json({ error: AR.server });
 });
 
