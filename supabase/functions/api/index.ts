@@ -1822,7 +1822,9 @@ export async function generateCloudflarePicture(
       method: 'POST',
       signal,
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cloudflareToken },
-      body: JSON.stringify({ prompt: asked, steps: 4, seed: Math.floor(Math.random() * 1_000_000) }),
+      // flux-1-schnell rejects a seed on the REST endpoint, so the prompt and the steps are all
+      // it gets. Steps above 4 buy little on schnell and cost neurons.
+      body: JSON.stringify({ prompt: asked, steps: 4 }),
     });
   } catch (error) {
     console.error('[wanas] cloudflare image', (error as Error).message);
@@ -1833,7 +1835,11 @@ export async function generateCloudflarePicture(
     cloudflareImagesRestUntil = Date.now() + CLOUDFLARE_IMAGE_REST_MS;
     return null;
   }
-  if (!response.ok) return null;
+  if (!response.ok) {
+    const said = await response.text().catch(() => '');
+    console.error('[wanas] cloudflare image', response.status, said.slice(0, 200));
+    return null;
+  }
   let data = '';
   const kind = response.headers.get('content-type') || '';
   try {
