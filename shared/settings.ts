@@ -1,5 +1,5 @@
 export const defaults = {
- theme:'light', fontSize:'medium', showDate:true, showTime:true, hourCycle:'12',
+ theme:'dark', fontSize:'medium', showDate:true, showTime:true, hourCycle:'12',
  dateStyle:'long', calendar:'gregory', numbers:'arab', timeZone:'Africa/Cairo',
  enterToSend:true, dialect:'egyptian', responseLength:'balanced', instructions:''
 };
