@@ -108,29 +108,31 @@ const db = postgres(env('SUPABASE_DB_URL'), {
   onnotice: () => undefined,
 });
 
-export type Chat = { id: string; owner: string; title: string; updated_at: string };
+export type Chat = { id: string; owner: string; title: string; updatedAt: string };
 export type MessageRow = {
-  id: string; conversation_id: string; role: string; content: string;
-  image_mime: string | null; image_data: string | null; created_at: string;
+  id: string; conversationId: string; role: string; content: string;
+  imageMime: string | null; imageData: string | null; createdAt: string;
 };
+
+// The client reads camelCase keys, which is what the Drizzle layer used to produce.
 
 
 export async function listConversations(owner: string): Promise<unknown[]> {
   return await db`
-    select id, owner, title, updated_at from conversations
+    select id, owner, title, updated_at as "updatedAt" from conversations
     where owner = ${owner} order by updated_at desc limit 100`;
 }
 
 export async function createConversation(owner: string, title: string): Promise<Chat> {
   const [row] = await db`
     insert into conversations (owner, title) values (${owner}, ${title})
-    returning id, owner, title, updated_at`;
+    returning id, owner, title, updated_at as "updatedAt"`;
   return row as Chat;
 }
 
 export async function findConversation(id: string, owner: string): Promise<Chat | null> {
   const [row] = await db`
-    select id, owner, title, updated_at from conversations
+    select id, owner, title, updated_at as "updatedAt" from conversations
     where id = ${id} and owner = ${owner} limit 1`;
   return (row as Chat) ?? null;
 }
@@ -141,7 +143,8 @@ export async function deleteConversation(id: string): Promise<void> {
 
 export async function loadMessages(conversationId: string, limit = 400): Promise<MessageRow[]> {
   const rows = await db`
-    select id, conversation_id, role, content, image_mime, image_data, created_at from messages
+    select id, conversation_id as "conversationId", role, content,
+      image_mime as "imageMime", image_data as "imageData", created_at as "createdAt" from messages
     where conversation_id = ${conversationId}
     order by created_at asc limit ${limit}` as unknown as MessageRow[];
   // One load may carry a bounded amount of picture data: the newest pictures first, and an older
@@ -151,13 +154,13 @@ export async function loadMessages(conversationId: string, limit = 400): Promise
   let pictureBytes = 0;
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
-    if (!row.image_data) continue;
-    if (pictures >= MAX_LOADED_PICTURES || pictureBytes + row.image_data.length > MAX_LOADED_PICTURE_BYTES) {
-      row.image_data = null;
+    if (!row.imageData) continue;
+    if (pictures >= MAX_LOADED_PICTURES || pictureBytes + row.imageData.length > MAX_LOADED_PICTURE_BYTES) {
+      row.imageData = null;
       continue;
     }
     pictures += 1;
-    pictureBytes += row.image_data.length;
+    pictureBytes += row.imageData.length;
   }
   return rows;
 }
@@ -165,7 +168,7 @@ export async function loadMessages(conversationId: string, limit = 400): Promise
 /** The newest `limit` rows, oldest first: what the model replays. */
 export async function recentMessages(conversationId: string, limit = 24): Promise<MessageRow[]> {
   const rows = await db`
-    select role, content, image_mime, image_data, created_at from messages
+    select role, content, image_mime as "imageMime", image_data as "imageData", created_at as "createdAt" from messages
     where conversation_id = ${conversationId}
     order by created_at desc limit ${limit}` as unknown as MessageRow[];
   return rows.reverse();
@@ -178,7 +181,7 @@ export async function insertMessage(row: {
   const [saved] = await db`
     insert into messages (conversation_id, role, content, image_mime, image_data)
     values (${row.conversationId}, ${row.role}, ${row.content}, ${row.imageMime ?? null}, ${row.imageData ?? null})
-    returning id, conversation_id, role, content, image_mime, image_data, created_at`;
+    returning id, conversation_id as "conversationId", role, content, image_mime as "imageMime", image_data as "imageData", created_at as "createdAt"`;
   return saved as MessageRow;
 }
 
@@ -605,7 +608,11 @@ const webpSize = (bytes: Uint8Array): { width: number; height: number } | null =
   }
   if (chunk === 'VP8X') {
     if (bytes.length < 30) return null;
-    return { width: u24(bytes, 24) + 1, height: u24(bytes, 27) + 1 };
+    // The extended header stores both canvas dimensions as 24-bit *little-endian* values,
+    // one less than the real size. Read them the other way round and a 512px picture looks
+    // like a 16-million-pixel one, which the size cap then refuses.
+    const little24 = (at: number) => bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16);
+    return { width: little24(24) + 1, height: little24(27) + 1 };
   }
   return null;
 };
@@ -1564,8 +1571,8 @@ async function sendMessage(
           if (row.role !== 'user' && row.role !== 'assistant') continue;
           if (budget - row.content.length < 0) break;
           budget -= row.content.length;
-          const picture = row.role === 'user' && row.image_mime && row.image_data && pictures > 0
-            ? { mime: row.image_mime, data: row.image_data }
+          const picture = row.role === 'user' && row.imageMime && row.imageData && pictures > 0
+            ? { mime: row.imageMime, data: row.imageData }
             : null;
           if (picture) pictures -= 1;
           history.push(picture
@@ -1601,10 +1608,13 @@ async function sendMessage(
             : { role: 'user', content: text };
 
           const client = chatClient(90_000, 1);
+          const seeing = !!image && !!visionModel;
           const params: Record<string, unknown> = {
-            model: image && visionModel ? visionModel : model,
+            model: seeing ? visionModel : model,
             stream: true,
-            max_tokens: 2200,
+            // The vision model's free tier allows 1,000 output tokens a minute, so a picture turn
+            // asks for less than a text turn; asking for more is refused before it starts.
+            max_tokens: seeing ? 900 : 2200,
             messages: [
               { role: 'system', content: SYSTEM_PROMPT },
               { role: 'system', content: preferences },
@@ -1613,7 +1623,7 @@ async function sendMessage(
               turn,
             ],
           };
-          if (!image && model.startsWith('openai/gpt-oss')) params.reasoning_effort = 'low';
+          if (!seeing && model.startsWith('openai/gpt-oss')) params.reasoning_effort = 'low';
 
           const answer = await (client.chat.completions.create as unknown as
             (body: Record<string, unknown>) => Promise<AsyncIterable<{ choices: { delta?: { content?: string } }[] }>>)(params);

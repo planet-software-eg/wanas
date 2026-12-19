@@ -71,7 +71,11 @@ const webpSize = (bytes: Uint8Array): { width: number; height: number } | null =
   }
   if (chunk === 'VP8X') {
     if (bytes.length < 30) return null;
-    return { width: u24(bytes, 24) + 1, height: u24(bytes, 27) + 1 };
+    // The extended header stores both canvas dimensions as 24-bit *little-endian* values,
+    // one less than the real size. Read them the other way round and a 512px picture looks
+    // like a 16-million-pixel one, which the size cap then refuses.
+    const little24 = (at: number) => bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16);
+    return { width: little24(24) + 1, height: little24(27) + 1 };
   }
   return null;
 };

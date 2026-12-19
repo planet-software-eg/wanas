@@ -70,3 +70,26 @@ Without a client ID the app runs normally: email sign-in is unaffected and the G
 `npm install`, then `netlify dev --port 8889` with Node.js 24 or newer. The project must be linked to its Netlify site for platform services. Netlify provisions database access and AI Gateway credentials; never place credentials in frontend code. Database migrations in `netlify/database/migrations` are applied by the platform during deployment.
 
 AI Gateway requires an initial production deployment before inference is available.
+
+## Hosting
+
+The app is served from **GitHub Pages** at https://planet-software-eg.github.io/wanas/ and the API
+runs as one **Supabase Edge Function** named `api` in the project `wanas`
+(`https://eblppqduhyotozadgewv.supabase.co/functions/v1/api`), so nothing depends on Netlify.
+
+- `supabase/functions/api/index.ts` is the whole server: the same `/api/*` paths the client always
+  used, the same Arabic copy, ported to Deno. Data is the project's own Postgres, reached through
+  the `SUPABASE_DB_URL` the runtime provides; `supabase/schema.sql` creates the three tables.
+- The model is any OpenAI-compatible provider, Groq by default: `GROQ_API_KEY` (a project secret),
+  `AI_MODEL` for chat (`openai/gpt-oss-120b`) and `AI_VISION_MODEL` for a message with a picture
+  (`qwen/qwen3.8-27b`, which can see it). `AI_IMAGE_MODEL` turns on drawn pictures; it is unset
+  here, so that button answers its own "not set up" message.
+- The session is a bearer token in `localStorage` (`src/api.ts`), not a cookie: the API is on
+  another origin from the page, and browsers drop a third-party cookie.
+- Publish with `npm run build` and push `dist/` to the `gh-pages` branch; the build is already
+  configured for the `/wanas/` prefix (`vite.config.ts`).
+- A free Supabase project pauses after a week without requests. Opening the app counts as a
+  request; a scheduled job that calls `GET /api/auth/session` once a day keeps it awake without
+  anyone visiting. Adding one needs a GitHub token with the `workflow` scope.
+
+`netlify/` is kept as the previous deployment of the same app.
