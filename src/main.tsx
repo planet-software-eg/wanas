@@ -136,7 +136,7 @@ function Logo({small = false}: {small?: boolean}) {
   // shape the favicon and the app icon use, which keeps it looking deliberate on the dark UI.
   return (
     <span className={'logo ' + (small ? 'small' : '')}>
-      <img src="/mark.png" alt="" aria-hidden="true" draggable={false}/>
+      <img src={import.meta.env.BASE_URL + 'mark.png'} alt="" aria-hidden="true" draggable={false}/>
     </span>
   );
 }
