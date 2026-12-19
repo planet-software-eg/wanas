@@ -86,6 +86,15 @@ export const CLOUDFLARE_IMAGE_TIMEOUT_MS = 60_000;
 // How long a refused Cloudflare account is left alone before the next draw tries it again.
 export const CLOUDFLARE_IMAGE_REST_MS = 15 * 60_000;
 
+// The Telegram bot. Empty values mean the bot is not configured and the route answers nothing.
+export const telegramToken = env('TELEGRAM_BOT_TOKEN');
+// Telegram echoes this back in a header on every webhook call, which is the only proof that an
+// update really came from Telegram and not from anyone who found the URL.
+export const telegramSecret = env('TELEGRAM_WEBHOOK_SECRET');
+export const TELEGRAM_MAX_CHARS = 4096;
+export const TELEGRAM_MAX_PHOTO_BYTES = 4_000_000;
+export const TELEGRAM_TIMEOUT_MS = 120_000;
+
 export const braveSearchKey = env('BRAVE_SEARCH_API_KEY');
 export const MAX_SEARCH_QUERY_CHARS = 160;
 export const SEARCH_RESULTS = 8;
@@ -1234,6 +1243,8 @@ export const rules = {
   registerAccount: { name: 'registerAccount', limit: 3, windowMs: 60 * 60_000 },
   signin: { name: 'signin', limit: 10, windowMs: 10 * 60_000 },
   signinAccount: { name: 'signinAccount', limit: 10, windowMs: 15 * 60_000 },
+  // One Telegram chat cannot spend the shared model quota on its own.
+  telegram: { name: 'telegram', limit: 20, windowMs: 5 * 60_000 },
 } satisfies Record<string, Rule>;
 
 /* ================== HTTP layer ================== */
@@ -1536,6 +1547,8 @@ async function route(req: Request, path: string, query: URLSearchParams): Promis
   }
 
   /* ---------- conversations ---------- */
+
+  if (path === '/telegram/webhook' && method === 'POST') return await handleTelegramUpdate(req);
 
   if (path === '/conversations' && method === 'GET') {
     const { identity } = await resolveIdentity(req);
@@ -1980,6 +1993,243 @@ async function drawPicture(
   } finally {
     busyImages.delete(identity.owner);
   }
+}
+
+/* ================== telegram bot ================== */
+
+const TG_COPY = {
+  welcome: 'أهلًا بيك في وَنس 👋\nابعتلي أي سؤال وهجاوبك، ولو بعتت صورة هبص عليها وأقولك فيها إيه.\nاكتب /new لو عايز تبدأ محادثة جديدة.',
+  fresh: 'بدأنا محادثة جديدة. اسأل براحتك.',
+  busy: 'بعثت رسائل كتير في وقت قصير. استنى شوية وحاول تاني.',
+  failed: 'تعذّر إكمال الرد دلوقتي. جرّب تبعت رسالتك تاني بعد شوية.',
+  photo: 'وصلتني الصورة، بس مش قادر أفتحها. جرّب تبعت صورة تانية.',
+  unsupported: 'ابعتلي رسالة نصية أو صورة، وأنا هرد عليك.',
+};
+
+/** One Telegram chat, one owner key. Prefixed so it can never collide with a web account. */
+export const telegramOwner = (chatId: number | string) => 'tg:' + sha256('telegram:' + String(chatId));
+
+/** Same chat, same conversation, forever: the id is derived from the chat id instead of random. */
+export function telegramConversationId(chatId: number | string): string {
+  const hex = sha256('wanas-telegram-conversation:' + String(chatId));
+  return [hex.slice(0, 8), hex.slice(8, 12), '4' + hex.slice(13, 16), '8' + hex.slice(17, 20), hex.slice(20, 32)].join('-');
+}
+
+/** Telegram gets plain text here: the model's markdown markers would arrive as literal stars. */
+export function plainForTelegram(text: string): string {
+  return text
+    .replace(/```[a-z]*\n?/gi, '')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/^#{1,6}\s*/gm, '')
+    .trim();
+}
+
+/** Telegram refuses anything past 4096 characters, so a long answer leaves as several messages. */
+export function telegramChunks(text: string, max = TELEGRAM_MAX_CHARS): string[] {
+  const clean = plainForTelegram(text);
+  if (!clean) return [];
+  if (clean.length <= max) return [clean];
+  const out: string[] = [];
+  let rest = clean;
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf('\n', max);
+    if (cut < max * 0.6) cut = rest.lastIndexOf(' ', max);
+    if (cut < max * 0.6) cut = max;
+    out.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+
+async function telegramCall(method: string, body: unknown): Promise<Record<string, unknown> | null> {
+  if (!telegramToken) return null;
+  try {
+    const response = await fetch('https://api.telegram.org/bot' + telegramToken + '/' + method, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const said = await response.json() as { ok?: boolean; result?: unknown };
+    return said && said.ok ? (said.result as Record<string, unknown>) : null;
+  } catch (error) {
+    console.error('[wanas] telegram', method, (error as Error).message);
+    return null;
+  }
+}
+
+async function telegramSay(chatId: number, text: string): Promise<void> {
+  for (const piece of telegramChunks(text)) {
+    await telegramCall('sendMessage', { chat_id: chatId, text: piece, disable_web_page_preview: true });
+  }
+}
+
+/** The largest size Telegram offers for a photo, downloaded and sniffed like any other upload. */
+async function telegramPhoto(fileId: string): Promise<{ mime: string; data: string } | null> {
+  const file = await telegramCall('getFile', { file_id: fileId });
+  const path = typeof file?.file_path === 'string' ? file.file_path : '';
+  if (!path) return null;
+  try {
+    const response = await fetch('https://api.telegram.org/file/bot' + telegramToken + '/' + path, {
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > TELEGRAM_MAX_PHOTO_BYTES) return null;
+    const read = readImage({ data: Buffer.from(bytes).toString('base64') }, TELEGRAM_MAX_PHOTO_BYTES);
+    if ('problem' in read) return null;
+    return { mime: read.image.mime, data: read.image.data };
+  } catch (error) {
+    console.error('[wanas] telegram photo', (error as Error).message);
+    return null;
+  }
+}
+
+async function ensureTelegramChat(owner: string, id: string, title: string): Promise<void> {
+  await db`
+    insert into conversations (id, owner, title) values (${id}, ${owner}, ${(title || 'محادثة تيليجرام').slice(0, 48)})
+    on conflict (id) do update set updated_at = now()`;
+}
+
+async function resetTelegramChat(id: string): Promise<void> {
+  await db`delete from messages where conversation_id = ${id}`;
+  await db`update conversations set title = 'محادثة تيليجرام', updated_at = now() where id = ${id}`;
+}
+
+/** One answer for one Telegram turn, with the same system prompt and history shape as the web app. */
+async function telegramAnswer(
+  chatId: number, conversationId: string, text: string, image: { mime: string; data: string } | null,
+): Promise<string> {
+  const recent = await recentMessages(conversationId, 24);
+  const history: Record<string, unknown>[] = [];
+  let budget = HISTORY_BUDGET;
+  let pictures = MAX_HISTORY_IMAGES;
+  for (const row of recent) {
+    if (row.role !== 'user' && row.role !== 'assistant') continue;
+    if (budget - row.content.length < 0) break;
+    budget -= row.content.length;
+    const picture = row.role === 'user' && row.imageMime && row.imageData && pictures > 0
+      ? { mime: row.imageMime, data: row.imageData }
+      : null;
+    if (picture) pictures -= 1;
+    history.push(picture
+      ? {
+        role: 'user',
+        content: [
+          { type: 'text', text: row.content || 'شوف الصورة دي.' },
+          { type: 'image_url', image_url: { url: imageDataUrl(picture) } },
+        ],
+      }
+      : { role: row.role, content: row.content || 'أرسلت صورة.' });
+  }
+
+  const turn = image
+    ? {
+      role: 'user',
+      content: [
+        { type: 'text', text: text || 'شوف الصورة دي وأجاوب على سؤالي عنها.' },
+        { type: 'image_url', image_url: { url: imageDataUrl(image) } },
+      ],
+    }
+    : { role: 'user', content: text };
+
+  const now = new Intl.DateTimeFormat('ar-EG', { timeZone: 'Africa/Cairo', dateStyle: 'full', timeStyle: 'short' }).format(new Date());
+  const preferences = `تفضيلات المستخدم: تحدث باللهجة المصرية. اجعل ردودك متوازنة وواضحة. التاريخ والوقت الحاليان: ${now}. المنطقة الزمنية: Africa/Cairo. أنت بترد على رسالة تيليجرام، فخلي الرد نص عادي بدون تنسيق ماركداون وبدون جداول.`;
+
+  const seeing = !!image && !!visionModel;
+  const params: Record<string, unknown> = {
+    model: seeing ? visionModel : model,
+    stream: false,
+    max_tokens: seeing ? 900 : 1500,
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'system', content: preferences },
+      ...history,
+      turn,
+    ],
+  };
+  if (!seeing && model.startsWith('openai/gpt-oss')) params.reasoning_effort = 'low';
+
+  const client = chatClient(90_000, 1);
+  const answer = await client.chat.completions.create(params as never) as {
+    choices?: { message?: { content?: string } }[];
+  };
+  return (answer.choices?.[0]?.message?.content || '').trim();
+}
+
+/**
+ * One Telegram webhook call. The secret header is the only thing that proves the update really
+ * came from Telegram, so it is checked before anything else, in constant time. Every other
+ * outcome answers 200 so Telegram does not retry the same update forever.
+ */
+export async function handleTelegramUpdate(req: Request): Promise<Response> {
+  if (!telegramToken || !telegramSecret) return reply(200, { ok: true });
+  const given = req.headers.get('x-telegram-bot-api-secret-token') || '';
+  const left = Buffer.from(given);
+  const right = Buffer.from(telegramSecret);
+  if (left.length !== right.length || !timingSafeEqual(left, right)) return reply(401, { ok: false });
+
+  const read = await readJson(req, 64 * 1024);
+  if ('problem' in read) return reply(200, { ok: true });
+  const update = read.body as {
+    message?: {
+      chat?: { id?: number };
+      text?: string;
+      caption?: string;
+      photo?: { file_id?: string }[];
+    };
+  } | undefined;
+  const message = update?.message;
+  const chatId = Number(message?.chat?.id ?? 0);
+  if (!message || !chatId) return reply(200, { ok: true });
+
+  const owner = telegramOwner(chatId);
+  const conversationId = telegramConversationId(chatId);
+  const text = String(message.text ?? message.caption ?? '').trim();
+
+  if (/^\/start(\s|$)/.test(text)) {
+    await telegramSay(chatId, TG_COPY.welcome);
+    return reply(200, { ok: true });
+  }
+  if (/^\/new(\s|$)/.test(text)) {
+    await resetTelegramChat(conversationId);
+    await telegramSay(chatId, TG_COPY.fresh);
+    return reply(200, { ok: true });
+  }
+
+  const gate = limited(rules.telegram, owner);
+  if (!gate.ok) {
+    await telegramSay(chatId, TG_COPY.busy);
+    return reply(200, { ok: true });
+  }
+
+  const photo = Array.isArray(message.photo) && message.photo.length
+    ? message.photo[message.photo.length - 1]
+    : null;
+  const image = photo?.file_id ? await telegramPhoto(photo.file_id) : null;
+  if (!text && !image) {
+    await telegramSay(chatId, photo ? TG_COPY.photo : TG_COPY.unsupported);
+    return reply(200, { ok: true });
+  }
+
+  try {
+    await ensureTelegramChat(owner, conversationId, text || 'صورة');
+    await insertMessage({
+      conversationId, role: 'user', content: text || 'صورة',
+      imageMime: image?.mime ?? null, imageData: image?.data ?? null,
+    });
+    const answer = await telegramAnswer(chatId, conversationId, text, image);
+    if (!answer) throw new Error('empty');
+    await insertMessage({ conversationId, role: 'assistant', content: answer });
+    await telegramSay(chatId, answer);
+  } catch (error) {
+    console.error('[wanas] telegram answer', (error as Error).message);
+    await telegramSay(chatId, TG_COPY.failed);
+  }
+  return reply(200, { ok: true });
 }
 
 /* ================== entry ================== */
