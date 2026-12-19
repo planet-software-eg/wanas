@@ -436,6 +436,50 @@ export async function recordAccount(
   });
 }
 
+/** The directory row for one email. Small table, so the scan stays in memory and simple. */
+async function findAccount(email: string): Promise<OwnerAccount | null> {
+  const wanted = email.trim().toLowerCase();
+  if (!wanted) return null;
+  const rows = await db`
+    select settings from preferences
+    where left(owner, ${DIRECTORY_PREFIX.length}) = ${DIRECTORY_PREFIX}` as unknown as { settings: unknown }[];
+  for (const row of rows) {
+    const entry = readEntry(asObject(row.settings));
+    if (entry && entry.email.trim().toLowerCase() === wanted) {
+      return { owner: entry.owner, email: entry.email, name: entry.name };
+    }
+  }
+  return null;
+}
+
+async function conversationsOf(owner: string): Promise<OwnerChatRow[]> {
+  return await db`
+    select id, title, updated_at as "updatedAt" from conversations
+    where owner = ${owner} order by updated_at desc limit 100` as unknown as OwnerChatRow[];
+}
+
+async function conversationOf(id: string): Promise<{ id: string; owner: string; title: string } | null> {
+  const [row] = await db`
+    select id, owner, title from conversations where id = ${id} limit 1` as unknown as
+    { id: string; owner: string; title: string }[];
+  return row ?? null;
+}
+
+async function ownsAccount(owner: string): Promise<boolean> {
+  const [row] = await db`
+    select 1 as one from preferences where owner = ${DIRECTORY_PREFIX + owner} limit 1` as unknown as { one: number }[];
+  return !!row;
+}
+
+const ownerChatStore: OwnerChatStore = {
+  isOwner: (identity) => isOwner(identity),
+  findAccount,
+  conversationsOf,
+  conversationOf,
+  ownsAccount,
+  messagesOf: (id) => loadMessages(id),
+};
+
 export async function listAccounts(limit: number, offset: number): Promise<{
   rows: DashboardAccount[]; total: number; summary: DashboardSummary;
 }> {
@@ -1442,6 +1486,24 @@ async function route(req: Request, path: string, query: URLSearchParams): Promis
     return reply(answer.status, answer.body);
   }
 
+  const ownerChats = /^\/owner\/accounts\/([^/]+)\/chats$/.exec(path);
+  if (ownerChats && method === 'GET') {
+    const { identity } = await resolveIdentity(req);
+    const gate = limited(rules.dashboard, identity.owner);
+    if (!gate.ok) return reply(429, { error: AR.tooMany }, { 'Retry-After': String(gate.retryAfter) });
+    const answer = await readAccountChats(identity, decodeURIComponent(ownerChats[1]), ownerChatStore);
+    return reply(answer.status, answer.body);
+  }
+
+  const ownerChat = /^\/owner\/chats\/([^/]+)$/.exec(path);
+  if (ownerChat && method === 'GET') {
+    const { identity } = await resolveIdentity(req);
+    const gate = limited(rules.dashboard, identity.owner);
+    if (!gate.ok) return reply(429, { error: AR.tooMany }, { 'Retry-After': String(gate.retryAfter) });
+    const answer = await readAccountChat(identity, decodeURIComponent(ownerChat[1]), ownerChatStore);
+    return reply(answer.status, answer.body);
+  }
+
   /* ---------- settings ---------- */
 
   if (path === '/settings' && method === 'GET') {
@@ -2020,6 +2082,71 @@ export const DASHBOARD_COPY = {
 
 /** A page number far past the end is a normal empty page; a huge one is clamped rather than trusted. */
 const MAX_PAGE = 10_000;
+
+/* ---------- owner: read one account's conversations, read-only ---------- */
+
+export type OwnerAccount = { owner: string; email: string; name: string };
+export type OwnerChatRow = { id: string; title: string; updatedAt: string };
+export type OwnerChatStore = {
+  isOwner(identity: { owner: string; email: string }): Promise<boolean>;
+  findAccount(email: string): Promise<OwnerAccount | null>;
+  conversationsOf(owner: string): Promise<OwnerChatRow[]>;
+  conversationOf(id: string): Promise<{ id: string; owner: string; title: string } | null>;
+  ownsAccount(owner: string): Promise<boolean>;
+  messagesOf(id: string): Promise<unknown[]>;
+};
+
+export const OWNER_CHAT_COPY = {
+  missing: 'الحساب أو المحادثة دي مش موجودة.',
+};
+
+/** Same gate as the dashboard: a guest is 401, a signed-in non-owner is 403, and only then data. */
+async function ownerGate(
+  identity: { kind: 'google' | 'password' | 'guest'; owner: string; email?: string },
+  store: OwnerChatStore,
+): Promise<{ status: number; body: unknown } | null> {
+  if (identity.kind === 'guest') return { status: 401, body: { error: DASHBOARD_COPY.signIn } };
+  if (!(await store.isOwner({ owner: identity.owner, email: identity.email ?? '' }))) {
+    return { status: 403, body: { error: DASHBOARD_COPY.forbidden } };
+  }
+  return null;
+}
+
+/** One account's conversation titles, for the owner. Read-only: nothing here writes. */
+export async function readAccountChats(
+  identity: { kind: 'google' | 'password' | 'guest'; owner: string; email?: string },
+  email: string,
+  store: OwnerChatStore,
+): Promise<{ status: number; body: unknown }> {
+  const denied = await ownerGate(identity, store);
+  if (denied) return denied;
+  const account = await store.findAccount(email);
+  if (!account) return { status: 404, body: { error: OWNER_CHAT_COPY.missing } };
+  const conversations = await store.conversationsOf(account.owner);
+  return {
+    status: 200,
+    body: { account: { email: account.email, name: account.name }, conversations },
+  };
+}
+
+/**
+ * One conversation's messages, for the owner. A conversation whose owner has no directory entry is
+ * a 404, so a stray row can never be read through this door.
+ */
+export async function readAccountChat(
+  identity: { kind: 'google' | 'password' | 'guest'; owner: string; email?: string },
+  id: string,
+  store: OwnerChatStore,
+): Promise<{ status: number; body: unknown }> {
+  const denied = await ownerGate(identity, store);
+  if (denied) return denied;
+  const chat = await store.conversationOf(id);
+  if (!chat || !(await store.ownsAccount(chat.owner))) {
+    return { status: 404, body: { error: OWNER_CHAT_COPY.missing } };
+  }
+  const messages = await store.messagesOf(chat.id);
+  return { status: 200, body: { conversation: { id: chat.id, title: chat.title }, messages } };
+}
 
 export function readPage(value: unknown): number {
   const raw = Array.isArray(value) ? value[0] : value;

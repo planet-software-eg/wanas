@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
-  ArrowLeft, ArrowUpLeft, BookOpen, CheckCheck, Code2, ExternalLink, Globe, ImagePlus, Info, Lightbulb, MessageCircle, MoreHorizontal,
+  ArrowLeft, ArrowUpLeft, BookOpen, Check, CheckCheck, Code2, Copy, ExternalLink, Globe, ImagePlus, Info, Lightbulb, MessageCircle, MoreHorizontal,
   PanelRightClose, PenLine, Plus, Search, Settings2, ShieldCheck, Sparkles, Trash2, Wand2, X,
 } from 'lucide-react';
 import './style.css';
@@ -140,6 +140,45 @@ function Logo({small = false}: {small?: boolean}) {
   );
 }
 
+/**
+ * Writes text to the clipboard. navigator.clipboard needs a secure page and a real user gesture,
+ * and iOS Safari refuses it in more cases than it accepts, so a refused or missing clipboard falls
+ * back to the old selection trick before it is allowed to fail.
+ */
+async function writeClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to the selection trick below.
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '0';
+    area.style.left = '0';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    const range = document.createRange();
+    range.selectNodeContents(area);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    area.select();
+    area.setSelectionRange(0, text.length);
+    const done = document.execCommand('copy');
+    document.body.removeChild(area);
+    selection?.removeAllRanges();
+    return done;
+  } catch {
+    return false;
+  }
+}
+
 function Credit() {
   // English on purpose, and muted: it sits under the app's Arabic voice instead of competing.
   return (
@@ -182,6 +221,9 @@ function App() {
   const [settingsError, setSettingsError] = useState('');
   const [settingsPage, setSettingsPage] = useState(location.hash === '#settings');
   const [ownerPage, setOwnerPage] = useState(location.hash === '#owner');
+  // Which assistant reply was just copied, and the note shown when the clipboard refuses.
+  const [copiedId, setCopiedId] = useState('');
+  const [copyNote, setCopyNote] = useState('');
   const [systemDark, setSystemDark] = useState(false);
 
   const bottom = useRef<HTMLDivElement>(null);
@@ -253,6 +295,18 @@ function App() {
   };
 
   /** The dashboard is server-guarded; this only moves the hash so the page can ask for it. */
+  const copyReply = async (message: Msg) => {
+    const ok = await writeClipboard(message.content || '');
+    if (ok) {
+      setCopyNote('');
+      setCopiedId(message.id);
+      window.setTimeout(() => setCopiedId(current => (current === message.id ? '' : current)), 1600);
+    } else {
+      setCopyNote('مش قادر أنسخ الرد. جرّب تحدّد النص وتنسخه بإيدك.');
+      window.setTimeout(() => setCopyNote(''), 4000);
+    }
+  };
+
   const goOwner = () => {
     location.hash = 'owner';
     setMobile(false);
@@ -661,6 +715,17 @@ function App() {
                           )}
                           {message.content && <div dir="auto">{message.content}</div>}
                           <div className="message-meta">
+                            {message.role === 'assistant' && message.content && (
+                              <button
+                                type="button"
+                                className={'copy-reply' + (copiedId === message.id ? ' copied' : '')}
+                                onClick={() => void copyReply(message)}
+                                aria-label={copiedId === message.id ? 'تم النسخ' : 'نسخ الرد'}
+                                title={copiedId === message.id ? 'تم النسخ' : 'نسخ الرد'}
+                              >
+                                {copiedId === message.id ? <Check size={12}/> : <Copy size={12}/>}
+                              </button>
+                            )}
                             {settings.showTime && (message.createdAt ? formatDate(message.createdAt, settings, true) : 'الآن')}
                             {message.role === 'user' && <CheckCheck size={14}/>}
                           </div>
@@ -675,6 +740,7 @@ function App() {
                         </div>
                       </div>
                     )}
+                    {copyNote && <div className="copy-toast" role="status">{copyNote}</div>}
                     <div ref={bottom}/>
                   </>
                 )}

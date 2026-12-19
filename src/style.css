@@ -453,3 +453,33 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(
 .credit a:hover,.credit a:focus-visible{color:var(--green-text);border-bottom-color:currentColor}
 .credit a:focus-visible{outline:none}
 @media (max-width:640px){.credit{padding:10px 0 2px;font-size:10px}}
+
+/* ---------- copy a reply ---------- */
+.copy-reply{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--text-soft);cursor:pointer;opacity:.75;transition:opacity .15s ease,background .15s ease,color .15s ease}
+.copy-reply:hover,.copy-reply:focus-visible{opacity:1;background:var(--surface);color:var(--green-text);outline:none}
+.copy-reply.copied{opacity:1;color:var(--green-text)}
+.copy-reply svg{display:block}
+.copy-toast{position:sticky;bottom:6px;align-self:center;margin:10px auto 0;padding:8px 14px;border-radius:10px;background:var(--surface);border:1px solid var(--line);color:var(--text);font-size:11px;text-align:center;max-width:320px;z-index:3}
+
+/* ---------- owner: read one account ---------- */
+.owner-peek{display:inline-flex;align-items:center;gap:5px;padding:7px 12px;border-radius:9px;border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:11px;cursor:pointer}
+.owner-peek:hover,.owner-peek:focus-visible{border-color:var(--green);color:var(--green-text);outline:none}
+.owner-peek-panel{display:flex;flex-direction:column;gap:14px}
+.owner-peek-head{display:flex;align-items:center;gap:12px}
+.owner-peek-who{display:flex;flex-direction:column;gap:2px;min-width:0}
+.owner-peek-who b{font-size:14px}
+.owner-peek-who small{font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis}
+.owner-peek-note{margin-inline-start:auto;font-size:10px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:4px 10px}
+.owner-chats-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.owner-chat-row{display:flex;align-items:center;gap:10px;width:100%;padding:11px 13px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:12px;cursor:pointer;text-align:start}
+.owner-chat-row span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.owner-chat-row small{color:var(--muted);font-size:10px}
+.owner-chat-row:hover,.owner-chat-row:focus-visible{border-color:var(--green);outline:none}
+.owner-chat-row.active{border-color:var(--green);background:color-mix(in srgb, var(--green) 8%, var(--surface))}
+.owner-peek-messages{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line);padding-top:14px}
+.owner-peek-title{font-size:12px;font-weight:600;color:var(--muted)}
+.peek-msg{display:flex;flex-direction:column;gap:5px;padding:11px 13px;border-radius:11px;border:1px solid var(--line);background:var(--surface)}
+.peek-msg.user{background:transparent}
+.peek-msg small{font-size:10px;color:var(--muted)}
+.peek-msg p{margin:0;font-size:13px;line-height:1.75;white-space:pre-wrap;word-break:break-word}
+.peek-msg img{max-width:260px;border-radius:10px;display:block}

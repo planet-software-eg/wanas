@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useState} from 'react';
-import {ArrowRight, ChevronLeft, ChevronRight, Crown, RefreshCw, ShieldAlert, Users} from 'lucide-react';
+import {ArrowRight, ChevronLeft, ChevronRight, Crown, Eye, MessageSquare, RefreshCw, ShieldAlert, Users} from 'lucide-react';
 import {apiFetch} from './api';
 import {formatDate, type Settings} from '../shared/settings';
 
@@ -15,6 +15,19 @@ type Account = {
 
 type Summary = {accounts: number; newThisWeek: number; activeThisWeek: number; conversations: number};
 
+/** A conversation title, as the owner list shows it. No messages here, only the label. */
+type ChatRow = {id: string; title: string; updatedAt: string};
+
+/** A message as the read-only peek shows it: the words, and the picture when there is one. */
+type PeekMessage = {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt?: string;
+  imageMime?: string | null;
+  imageData?: string | null;
+};
+
 type Page = {
   total: number;
   page: number;
@@ -27,6 +40,8 @@ type Page = {
 const FAILED = 'تعذّر تحميل الحسابات. حاول تاني.';
 const DENIED = 'الصفحة دي للمالك بس.';
 const SIGNED_OUT = 'سجّل الدخول بحسابك عشان تشوف الحسابات.';
+const CHATS_FAILED = 'تعذّر تحميل محادثات الحساب. حاول تاني.';
+const CHAT_FAILED = 'تعذّر تحميل المحادثة. حاول تاني.';
 
 /** Arabic-Indic digits when the reader asked for them, plain ones otherwise. */
 const count = (value: number, settings: Settings) =>
@@ -40,6 +55,14 @@ export default function OwnerPage({settings, back}: {settings: Settings; back: (
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [blocked, setBlocked] = useState('');
+  // The account being peeked at, its conversation titles, and the one conversation open.
+  const [peek, setPeek] = useState<{email: string; name: string} | null>(null);
+  const [chats, setChats] = useState<ChatRow[] | null>(null);
+  const [chatsError, setChatsError] = useState('');
+  const [chatLoading, setChatLoading] = useState(false);
+  const [open, setOpen] = useState<ChatRow | null>(null);
+  const [msgs, setMsgs] = useState<PeekMessage[] | null>(null);
+  const [msgsError, setMsgsError] = useState('');
 
   const load = useCallback(async (next: number) => {
     setLoading(true);
@@ -57,6 +80,43 @@ export default function OwnerPage({settings, back}: {settings: Settings; back: (
       setError((e as Error).message || FAILED);
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  const openAccount = useCallback(async (account: Account) => {
+    setPeek({email: account.email, name: account.name});
+    setChats(null);
+    setChatsError('');
+    setOpen(null);
+    setMsgs(null);
+    setChatLoading(true);
+    try {
+      const response = await apiFetch('/owner/accounts/' + encodeURIComponent(account.email) + '/chats', {headers: {Accept: 'application/json'}});
+      const body = await response.json().catch(() => null) as {conversations?: ChatRow[]; error?: string} | null;
+      if (response.status === 401) { setBlocked(SIGNED_OUT); return; }
+      if (response.status === 403) { setBlocked(DENIED); return; }
+      if (!response.ok || !body) throw new Error(body?.error || CHATS_FAILED);
+      setChats(body.conversations || []);
+    } catch (e) {
+      setChatsError((e as Error).message || CHATS_FAILED);
+    } finally {
+      setChatLoading(false);
+    }
+  }, []);
+
+  const openChat = useCallback(async (chat: ChatRow) => {
+    setOpen(chat);
+    setMsgs(null);
+    setMsgsError('');
+    try {
+      const response = await apiFetch('/owner/chats/' + encodeURIComponent(chat.id), {headers: {Accept: 'application/json'}});
+      const body = await response.json().catch(() => null) as {messages?: PeekMessage[]; error?: string} | null;
+      if (response.status === 401) { setBlocked(SIGNED_OUT); return; }
+      if (response.status === 403) { setBlocked(DENIED); return; }
+      if (!response.ok || !body) throw new Error(body?.error || CHAT_FAILED);
+      setMsgs(body.messages || []);
+    } catch (e) {
+      setMsgsError((e as Error).message || CHAT_FAILED);
     }
   }, []);
 
@@ -94,6 +154,81 @@ export default function OwnerPage({settings, back}: {settings: Settings; back: (
           ) : loading && !data ? (
             <div className="skeleton" aria-label="تحميل الحسابات"><i/><i/><i/></div>
           ) : data ? (
+            peek ? (
+              <div className="owner-peek-panel">
+                <div className="owner-peek-head">
+                  <button
+                    className="icon"
+                    onClick={() => { setPeek(null); setChats(null); setOpen(null); setMsgs(null); setChatsError(''); }}
+                    aria-label="رجوع للحسابات"
+                    title="رجوع"
+                  >
+                    <ArrowRight size={16}/>
+                  </button>
+                  <div className="owner-peek-who">
+                    <b>{peek.name || peek.email}</b>
+                    <small dir="ltr">{peek.email}</small>
+                  </div>
+                  <span className="owner-peek-note">قراءة فقط</span>
+                </div>
+
+                {chatsError ? (
+                  <div className="error" role="alert">
+                    <span>{chatsError}</span>
+                    <button onClick={() => void openAccount({email: peek.email, name: peek.name} as Account)}>إعادة المحاولة</button>
+                  </div>
+                ) : chatLoading ? (
+                  <div className="skeleton" aria-label="تحميل المحادثات"><i/><i/><i/></div>
+                ) : chats && chats.length ? (
+                  <ul className="owner-chats-list">
+                    {chats.map(chat => (
+                      <li key={chat.id}>
+                        <button
+                          className={'owner-chat-row' + (open?.id === chat.id ? ' active' : '')}
+                          onClick={() => void openChat(chat)}
+                        >
+                          <MessageSquare size={14}/>
+                          <span>{chat.title || 'محادثة بدون عنوان'}</span>
+                          <small>{moment(new Date(chat.updatedAt).getTime(), settings)}</small>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="owner-empty">
+                    <span><MessageSquare size={26}/></span>
+                    <b>مفيش محادثات للحساب ده</b>
+                    <p>الحساب موجود، بس لسه محدش كلّمه.</p>
+                  </div>
+                )}
+
+                {open && (
+                  <div className="owner-peek-messages">
+                    <div className="owner-peek-title">{open.title || 'محادثة'}</div>
+                    {msgsError ? (
+                      <div className="error" role="alert"><span>{msgsError}</span></div>
+                    ) : msgs === null ? (
+                      <div className="skeleton" aria-label="تحميل المحادثة"><i/><i/><i/></div>
+                    ) : msgs.length ? (
+                      msgs.map(message => (
+                        <div key={message.id} className={'peek-msg ' + message.role}>
+                          <small>
+                            {message.role === 'assistant' ? 'وَنس' : 'المستخدم'}
+                            {message.createdAt ? ' · ' + moment(new Date(message.createdAt).getTime(), settings) : ''}
+                          </small>
+                          {message.imageMime && message.imageData && (
+                            <img src={'data:' + message.imageMime + ';base64,' + message.imageData} alt="صورة في المحادثة"/>
+                          )}
+                          {message.content && <p dir="auto">{message.content}</p>}
+                        </div>
+                      ))
+                    ) : (
+                      <div className="owner-empty"><b>المحادثة فاضية</b></div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : (
             <>
               <div className="owner-summary">
                 <span><b>{count(data.summary.accounts, settings)}</b>حساب</span>
@@ -128,6 +263,9 @@ export default function OwnerPage({settings, back}: {settings: Settings; back: (
                         <span>محادثات</span>
                         <b>{count(account.conversations, settings)}</b>
                       </div>
+                      <button className="owner-peek" onClick={() => void openAccount(account)} title="افتح محادثات الحساب">
+                        <Eye size={14}/><span>افتح</span>
+                      </button>
                     </li>
                   ))}
                 </ul>
@@ -151,6 +289,7 @@ export default function OwnerPage({settings, back}: {settings: Settings; back: (
                 </nav>
               )}
             </>
+            )
           ) : null}
         </div>
       </div>
