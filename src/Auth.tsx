@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState, type FormEvent} from 'react';
 import {LogOut, ShieldCheck, UserRound, Users} from 'lucide-react';
+import {apiFetch, remember} from './api';
 
 export type Profile = {name: string; email: string; picture: string};
 export type Provider = 'google' | 'password';
@@ -41,12 +42,12 @@ export function GoogleSignIn({clientId, dark, onSignedIn, label = 'متابعة 
     setBusy(true);
     setError('');
     try {
-      const response = await fetch('/api/auth/google', {
+      const response = await apiFetch('/auth/google', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({credential}),
       });
       const body = await response.json().catch(() => null);
+      remember(response, body);
       if (!response.ok) throw new Error((body as {error?: string} | null)?.error || 'تعذّر تسجيل الدخول.');
       onSignedIn((body as {profile: Profile}).profile, 'google');
     } catch (e) {
@@ -141,12 +142,12 @@ export function EmailAuth({onSignedIn}: {onSignedIn: SignedIn}) {
     setBusy(true);
     setError('');
     try {
-      const response = await fetch(mode === 'register' ? '/api/auth/register' : '/api/auth/signin', {
+      const response = await apiFetch(mode === 'register' ? '/auth/register' : '/auth/signin', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({email: email.trim(), password}),
       });
       const body = await response.json().catch(() => null) as {profile?: Profile; error?: string} | null;
+      remember(response, body);
       if (!response.ok || !body?.profile) throw new Error(body?.error || 'تعذّر إكمال العملية. جرّب تاني.');
       setPassword('');
       onSignedIn(body.profile, 'password');
@@ -211,7 +212,7 @@ export function AccountBadge({profile, provider, clientId, owner, onOpenOwner, o
   const signOut = async () => {
     setBusy(true);
     try {
-      await fetch('/api/auth/logout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+      await apiFetch('/auth/logout', {method: 'POST', body: '{}'});
       onSignedOut();
     } finally {
       setBusy(false);

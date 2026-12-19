@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useState} from 'react';
 import {ArrowRight, ChevronLeft, ChevronRight, Crown, RefreshCw, ShieldAlert, Users} from 'lucide-react';
+import {apiFetch} from './api';
 import {formatDate, type Settings} from '../shared/settings';
 
 type Account = {
@@ -44,7 +45,7 @@ export default function OwnerPage({settings, back}: {settings: Settings; back: (
     setLoading(true);
     setError('');
     try {
-      const response = await fetch('/api/owner/accounts?page=' + next, {headers: {Accept: 'application/json'}});
+      const response = await apiFetch('/owner/accounts?page=' + next, {headers: {Accept: 'application/json'}});
       const body = await response.json().catch(() => null) as Page & {error?: string} | null;
       if (response.status === 401) { setBlocked(SIGNED_OUT); setData(null); return; }
       if (response.status === 403) { setBlocked(DENIED); setData(null); return; }

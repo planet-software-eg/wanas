@@ -8,6 +8,7 @@ import './style.css';
 import SettingsPage from './Settings';
 import OwnerPage from './Owner';
 import {AccountBadge, GoogleSignIn, SignInPanel, type Profile, type Provider, type Session} from './Auth';
+import {apiFetch} from './api';
 import {defaults, formatDate, type Settings} from '../shared/settings';
 
 type Chat = {id: string; title: string; updatedAt: string};
@@ -122,10 +123,7 @@ const starters = [
 const FALLBACK_ERROR = 'تعذّر الاتصال. حاول مرة أخرى.';
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch('/api' + path, {
-    ...options,
-    headers: {'Content-Type': 'application/json', ...options?.headers},
-  });
+  const response = await apiFetch(path, options);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error((body as {error?: string} | null)?.error || FALLBACK_ERROR);
@@ -407,9 +405,8 @@ function App() {
         id = created.id;
         setActive(id);
       }
-      const response = await fetch(`/api/conversations/${id}/messages`, {
+      const response = await apiFetch(`/conversations/${id}/messages`, {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
           content: value,
           ...(attached ? {image: {mime: attached.mime, data: attached.data}} : {}),
