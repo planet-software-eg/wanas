@@ -132,10 +132,11 @@ async function api<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 function Logo({small = false}: {small?: boolean}) {
+  // The brand mark is black paint on white paper, so it rides on a white rounded tile: the same
+  // shape the favicon and the app icon use, which keeps it looking deliberate on the dark UI.
   return (
     <span className={'logo ' + (small ? 'small' : '')}>
-      <MessageCircle/>
-      <Sparkles className="logo-spark"/>
+      <img src="/mark.png" alt="" aria-hidden="true" draggable={false}/>
     </span>
   );
 }
