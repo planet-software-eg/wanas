@@ -1,7 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {
-  ArrowLeft, ArrowUpLeft, BookOpen, CheckCheck, Code2, ImagePlus, Info, Lightbulb, MessageCircle, MoreHorizontal,
+  ArrowLeft, ArrowUpLeft, BookOpen, CheckCheck, Code2, ExternalLink, Globe, ImagePlus, Info, Lightbulb, MessageCircle, MoreHorizontal,
   PanelRightClose, PenLine, Plus, Search, Settings2, ShieldCheck, Sparkles, Trash2, Wand2, X,
 } from 'lucide-react';
 import './style.css';
@@ -15,13 +15,20 @@ type Msg = {id: string; role: string; content: string; createdAt?: string; image
 
 type Picture = {mime: string; data: string; preview: string};
 
+type SearchHit = {title: string; url: string; snippet: string; host: string};
+type SearchState = {query: string; source: string; results: SearchHit[]; notice: string; loading: boolean};
+
 /* ---------- attached pictures: downscaled in the browser before they ever leave it ---------- */
 
-const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
-const PICTURE_MAX_FILE = 12 * 1024 * 1024;
-const PICTURE_SIDE = 1280;
-// The server refuses anything over 320KB decoded, so aim comfortably under it.
-const PICTURE_MAX_BASE64 = 300_000;
+const PICTURE_MAX_FILE = 20 * 1024 * 1024;
+// A phone photo is re-encoded at up to 2048px and quality 0.9 so the model sees real detail,
+// while the request stays inside the server's 1MB body and 640KB decoded caps.
+const PICTURE_SIDE = 2048;
+const PICTURE_SIDES = [PICTURE_SIDE, 1600, 1280, 1024];
+const PICTURE_QUALITIES = [0.9, 0.78];
+const PICTURE_MAX_BASE64 = 860_000;
+const IMAGE_NAME = /\.(png|jpe?g|webp|heic|heif|avif|gif|bmp)$/i;
+const HEIC_HINT = 'صورة iPhone بصيغة HEIC مش بتتفتح في المتصفح ده. حوّلها لـ JPG من الإعدادات ← الكاميرا ← الصيغ، أو ابعت صورة PNG أو JPG أو WebP.';
 
 const readBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
   const reader = new FileReader();
@@ -30,37 +37,77 @@ const readBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
   reader.readAsDataURL(blob);
 });
 
-const encode = (canvas: HTMLCanvasElement, type: string) =>
-  new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, 0.82));
+const encode = (canvas: HTMLCanvasElement, type: string, quality: number) =>
+  new Promise<Blob | null>(resolve => canvas.toBlob(resolve, type, quality));
+
+/**
+ * The real type, read from the leading bytes. Phones and desktop pickers hand over an empty
+ * type, `application/octet-stream`, or `image/jpg`, so the reported type is never trusted.
+ */
+async function sniffPicture(file: File): Promise<'png' | 'jpeg' | 'webp' | 'heic' | 'avif' | null> {
+  const head = new Uint8Array(await file.slice(0, 32).arrayBuffer());
+  const tag = (at: number, length: number) => String.fromCharCode(...head.subarray(at, at + length));
+  if (head.length >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) return 'png';
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'jpeg';
+  if (head.length >= 12 && tag(0, 4) === 'RIFF' && tag(8, 4) === 'WEBP') return 'webp';
+  if (head.length >= 12 && tag(4, 8) === 'ftyp') {
+    const brand = tag(8, 4).toLowerCase();
+    if (brand.startsWith('avi')) return 'avif';
+    if (['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'hevm', 'hevs', 'mif1', 'msf1'].includes(brand)) return 'heic';
+  }
+  return null;
+}
+
+/** Decodes with createImageBitmap where it exists, and falls back to an <img> where it does not. */
+async function decodePicture(file: File): Promise<ImageBitmap | HTMLImageElement> {
+  if (typeof createImageBitmap === 'function') {
+    try { return await createImageBitmap(file, {imageOrientation: 'from-image'}); } catch { /* older Safari: retry plain */ }
+    try { return await createImageBitmap(file); } catch { /* fall through to <img> */ }
+  }
+  return await new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => { URL.revokeObjectURL(url); resolve(image); };
+    image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode')); };
+    image.src = url;
+  });
+}
+
+const pictureSize = (source: ImageBitmap | HTMLImageElement) =>
+  'naturalWidth' in source
+    ? {width: source.naturalWidth, height: source.naturalHeight}
+    : {width: source.width, height: source.height};
 
 /** Resizes and re-encodes a chosen file so one photo cannot bloat a conversation or a request. */
 async function shrinkPicture(file: File): Promise<{mime: string; data: string}> {
   // EXIF rotation is applied here and the metadata itself is dropped by re-encoding,
   // so a phone photo arrives upright and without its GPS tags.
-  const bitmap = await createImageBitmap(file, {imageOrientation: 'from-image'});
+  const source = await decodePicture(file);
+  const {width, height} = pictureSize(source);
+  if (!width || !height) throw new Error('decode');
   try {
-    let side = PICTURE_SIDE;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+    for (const side of PICTURE_SIDES) {
+      const scale = Math.min(1, side / Math.max(width, height));
       const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
       const context = canvas.getContext('2d');
       if (!context) throw new Error('canvas');
       // Transparent PNGs get a white bed so the picture stays readable in a bubble.
       context.fillStyle = '#fff';
       context.fillRect(0, 0, canvas.width, canvas.height);
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      context.drawImage(source as CanvasImageSource, 0, 0, canvas.width, canvas.height);
       for (const type of ['image/webp', 'image/jpeg']) {
-        const blob = await encode(canvas, type);
-        if (!blob || !blob.type.startsWith('image/')) continue;
-        const data = await readBase64(blob);
-        if (data && data.length <= PICTURE_MAX_BASE64) return {mime: blob.type, data};
+        for (const quality of PICTURE_QUALITIES) {
+          const blob = await encode(canvas, type, quality);
+          if (!blob || !blob.type.startsWith('image/')) break;
+          const data = await readBase64(blob);
+          if (data && data.length <= PICTURE_MAX_BASE64) return {mime: blob.type, data};
+        }
       }
-      side = Math.round(side * 0.7);
     }
   } finally {
-    bitmap.close();
+    if ('close' in source) source.close();
   }
   throw new Error('large');
 }
@@ -115,6 +162,9 @@ function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [picture, setPicture] = useState<Picture | null>(null);
   const [pictureBusy, setPictureBusy] = useState(false);
+  // In-app search: the results of the last query, shown above the composer as a tappable list.
+  const [searchMode, setSearchMode] = useState(false);
+  const [search, setSearch] = useState<SearchState | null>(null);
   // Off by default: a picture is only generated when he asks for one, never because the model
   // decided a message looked like a prompt.
   const [imageMode, setImageMode] = useState(false);
@@ -132,6 +182,7 @@ function App() {
   const loadVersion = useRef(0);
 
   const dark = settings.theme === 'dark' || (settings.theme === 'system' && systemDark);
+  const light = !dark;
   const profile: Profile | null = session?.profile ?? null;
 
   const loadSettings = useCallback(async () => {
@@ -240,12 +291,32 @@ function App() {
 
   const attach = async (chosen: File | undefined) => {
     if (!chosen) return;
-    if (!PICTURE_TYPES.includes(chosen.type)) { setError('اختار صورة PNG أو JPG أو WebP.'); return; }
-    if (chosen.size > PICTURE_MAX_FILE) { setError('الصورة كبيرة أوي. جرّب صورة أصغر من ١٢ ميجابايت.'); return; }
+    if (chosen.size > PICTURE_MAX_FILE) { setError('الصورة كبيرة أوي. جرّب صورة أصغر من ٢٠ ميجابايت.'); return; }
     setPictureBusy(true);
     setError('');
     try {
-      const image = await shrinkPicture(chosen);
+      // The picker's reported type is only a hint: a JPEG arrives labelled image/jpg or
+      // application/octet-stream on many phones, and an iPhone photo arrives as HEIC.
+      const kind = await sniffPicture(chosen);
+      const looksHeic = kind === 'heic' || kind === 'avif' || /hei[cf]/i.test(chosen.type) || /\.hei[cf]$/i.test(chosen.name);
+      if (!kind && !chosen.type.startsWith('image/') && !IMAGE_NAME.test(chosen.name)) {
+        setError('الملف ده مش صورة. اختار صورة PNG أو JPG أو WebP.');
+        return;
+      }
+      let image: {mime: string; data: string};
+      try {
+        image = await shrinkPicture(chosen);
+      } catch (problem) {
+        if ((problem as Error).message === 'large') {
+          setError('الصورة كبيرة أوي بعد الضغط. جرّب صورة أصغر.');
+        } else if (looksHeic) {
+          // No browser can draw HEIC on a canvas, so the bytes cannot be re-encoded here.
+          setError(HEIC_HINT);
+        } else {
+          setError('مش قادر أفتح الصورة دي. جرّب صورة PNG أو JPG أو WebP.');
+        }
+        return;
+      }
       setPicture({...image, preview: `data:${image.mime};base64,${image.data}`});
     } catch {
       setError('تعذّر تجهيز الصورة دي. جرّب صورة تانية.');
@@ -289,9 +360,36 @@ function App() {
     }
   };
 
-  const send = async (value = draft) => {
+  /** Runs one web search through the server and shows the hits above the composer. */
+  const runSearch = async (value = draft) => {
+    const text = value.trim();
+    if (!text || busy || loading || search?.loading) return;
+    setError('');
+    setDraft('');
+    setSearch({query: text, source: '', results: [], notice: '', loading: true});
+    try {
+      const data = await api<{source: string; results: SearchHit[]; notice?: string}>(`/search?q=${encodeURIComponent(text)}`);
+      setSearch({query: text, source: data.source, results: data.results, notice: data.notice || '', loading: false});
+    } catch (e) {
+      setSearch(null);
+      setError((e as Error).message);
+      setDraft(text);
+    }
+  };
+
+  /** The answer still comes from the model: it reads the same hits the person is looking at. */
+  const askAboutResults = async () => {
+    if (!search || search.loading || !search.results.length || busy) return;
+    const query = search.query;
+    setSearch(null);
+    setSearchMode(false);
+    await send(`دوّر على "${query}" وقولّي أهم اللي لقيته.`, {search: query});
+  };
+
+  const send = async (value = draft, options?: {search?: string}) => {
     if (imageMode) { await draw(value); return; }
-    if ((!value.trim() && !picture) || busy || loading || pictureBusy) return;
+    const searchQuery = options?.search?.trim() || '';
+    if ((!value.trim() && !picture && !searchQuery) || busy || loading || pictureBusy) return;
     const attached = picture;
     setBusy(true);
     setError('');
@@ -312,7 +410,11 @@ function App() {
       const response = await fetch(`/api/conversations/${id}/messages`, {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(attached ? {content: value, image: {mime: attached.mime, data: attached.data}} : {content: value}),
+        body: JSON.stringify({
+          content: value,
+          ...(attached ? {image: {mime: attached.mime, data: attached.data}} : {}),
+          ...(searchQuery ? {search: {query: searchQuery}} : {}),
+        }),
       });
       if (!response.ok || !response.body) {
         const body = await response.json().catch(() => null);
@@ -391,7 +493,7 @@ function App() {
   const today = formatDate(new Date().toISOString(), settings);
 
   return (
-    <div className={'app ' + (dark ? 'dark ' : '') + 'font-' + settings.fontSize}>
+    <div className={'app ' + (light ? 'light ' : '') + 'font-' + settings.fontSize}>
       <aside className="rail">
         <a className="brand-mark" href="/" aria-label="وَنس"><Logo small/></a>
         <button className="rail-active" onClick={() => setMobile(!mobile)} aria-label="المحادثات" title="المحادثات"><MessageCircle/></button>
@@ -571,6 +673,58 @@ function App() {
             )}
           </div>
 
+          {search && (
+            <section className="search-panel" aria-live="polite" aria-label="نتائج البحث">
+              <div className="search-head">
+                <b>{search.query}</b>
+                {search.source && (
+                  <span className="source-chip"><Globe size={11}/>{search.source}</span>
+                )}
+                <button type="button" onClick={() => setSearch(null)} aria-label="إغلاق نتائج البحث">إغلاق</button>
+              </div>
+              {search.loading ? (
+                <div className="search-skeleton"><i/><i/><i/></div>
+              ) : search.results.length ? (
+                <>
+                  <ul className="search-list">
+                    {search.results.map(hit => (
+                      <li key={hit.url}>
+                        <a className="search-hit" href={hit.url} target="_blank" rel="noopener noreferrer">
+                          <span className="hit-icon"><Globe size={15}/></span>
+                          <span className="hit-body">
+                            <span className="hit-host">{hit.host}</span>
+                            <b>{hit.title}</b>
+                            {hit.snippet && <small>{hit.snippet}</small>}
+                          </span>
+                          <ExternalLink size={14} className="hit-open"/>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="search-actions">
+                    <button type="button" className="ask" onClick={() => void askAboutResults()} disabled={busy}>
+                      <Sparkles size={14}/>خلّي وَنس يلخص النتائج
+                    </button>
+                    <button type="button" className="ghost" onClick={() => { setDraft(search.query); setSearch(null); input.current?.focus(); }}>
+                      عدّل البحث
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="search-note">
+                  <Info size={14}/>
+                  <span>
+                    <b>مفيش نتائج هنا</b>
+                    {search.notice || 'جرّب كلمات أقل أو أوضح.'}
+                  </span>
+                </div>
+              )}
+              {search.notice && search.results.length > 0 && (
+                <div className="search-note"><Info size={14}/><span>{search.notice}</span></div>
+              )}
+            </section>
+          )}
+
           <div className="composer-area">
             {error && (
               <div className="error" role="alert">
@@ -594,12 +748,19 @@ function App() {
                 <button type="button" onClick={() => setImageMode(false)}>إلغاء</button>
               </div>
             )}
-            <form className={'composer' + (imageMode ? ' image-mode' : '')} onSubmit={e => { e.preventDefault(); void send(); }}>
+            {searchMode && (
+              <div className="search-bar">
+                <Globe size={14}/>
+                <span>وضع البحث شغال: اكتب اللي بتدور عليه وشوف النتائج هنا، وبعدها اسأل وَنس يلخصها.</span>
+                <button type="button" onClick={() => { setSearchMode(false); setSearch(null); }}>إلغاء</button>
+              </div>
+            )}
+            <form className={'composer' + (imageMode ? ' image-mode' : '') + (searchMode ? ' search-mode' : '')} onSubmit={e => { e.preventDefault(); void (searchMode ? runSearch() : send()); }}>
               <span className="composer-spark"><Sparkles size={21}/></span>
               <input
                 ref={file}
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
+                accept="image/*,.heic,.heif"
                 hidden
                 onChange={e => void attach(e.target.files?.[0])}
               />
@@ -618,7 +779,7 @@ function App() {
                 className={'imagine' + (imageMode ? ' on' : '')}
                 onClick={() => {
                   setImageMode(!imageMode);
-                  if (!imageMode) setPicture(null);
+                  if (!imageMode) { setPicture(null); setSearchMode(false); setSearch(null); }
                   input.current?.focus();
                 }}
                 disabled={busy || loading || pictureBusy}
@@ -628,11 +789,28 @@ function App() {
               >
                 <Wand2 size={20}/>
               </button>
+              <button
+                type="button"
+                className={'search-toggle' + (searchMode ? ' on' : '')}
+                onClick={() => {
+                  setSearchMode(!searchMode);
+                  if (searchMode) setSearch(null);
+                  else { setImageMode(false); }
+                  input.current?.focus();
+                }}
+                disabled={busy || loading || pictureBusy || imageMode}
+                aria-pressed={searchMode}
+                aria-label="البحث في الويب"
+                title="البحث في الويب"
+              >
+                <Globe size={20}/>
+              </button>
               <textarea
                 ref={input}
                 rows={1}
                 placeholder={imageMode
                   ? 'اوصف الصورة اللي عايزها…'
+                  : searchMode ? 'اكتب اللي بتدور عليه في الويب…'
                   : picture ? 'اكتب سؤالك عن الصورة… (اختياري)' : 'اكتب اللي في بالك…'}
                 value={draft}
                 maxLength={4000}
@@ -642,12 +820,17 @@ function App() {
                 onKeyDown={e => {
                   if (settings.enterToSend && e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
-                    void send();
+                    void (searchMode ? runSearch() : send());
                   }
                 }}
               />
-              <button type="submit" className="send" disabled={(!draft.trim() && !picture) || busy || loading || pictureBusy} aria-label={imageMode ? 'توليد الصورة' : 'إرسال الرسالة'}>
-                {busy ? <span className="sending"/> : <ArrowLeft size={23}/>}
+              <button
+                type="submit"
+                className="send"
+                disabled={searchMode ? (!draft.trim() || busy || loading || Boolean(search?.loading)) : ((!draft.trim() && !picture) || busy || loading || pictureBusy)}
+                aria-label={imageMode ? 'توليد الصورة' : searchMode ? 'ابحث في الويب' : 'إرسال الرسالة'}
+              >
+                {busy || search?.loading ? <span className="sending"/> : searchMode ? <Search size={21}/> : <ArrowLeft size={23}/>}
               </button>
             </form>
             <div className="composer-note">

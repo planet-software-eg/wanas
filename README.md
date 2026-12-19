@@ -1,6 +1,6 @@
 # وَنس
 
-Arabic, right-to-left AI chat: streamed answers, saved conversations, picture attachments, search, deletion, suggested prompts, dark mode, responsive mobile layout, and email or Google sign-in.
+Arabic, right-to-left AI chat on a dark teal surface with a bright green accent: streamed answers, saved conversations, picture attachments, in-app web search, picture generation, deletion, suggested prompts, a light variant, responsive mobile layout, and email or Google sign-in.
 
 Built with React 19, TypeScript, Vite, Lucide icons, Express on Netlify Server, OpenAI through Netlify AI Gateway, and Netlify Database with Drizzle ORM.
 
@@ -22,19 +22,39 @@ The owner is the first account the site ever registers. It claims a single reser
 
 `GET /api/owner/accounts` is guarded on the server, not just hidden in the UI: a guest gets 401, a signed-in account that is not the owner gets 403, and the answer never contains a password hash, a session value or another account's conversations. Each account keeps a `createdAt` and a `lastSignInAt`; a per-account row in the same `preferences` table (under a reserved `__user__:` key) is what makes one list cover both email and Google accounts, so this needed no migration.
 
+## Look
+
+One palette, from the reference he sent: a deep base `#182a2a`, slate-teal surfaces `#354948` and `#3e5251`, a lighter teal `#596d6e` for muted text and borders, and `#40c556` as the accent for the send button, active states and highlights. Every colour is a CSS token on `.app` in `src/style.css`, so the app is dark by default and the settings page's light variant is the same family inverted (light surfaces, `#16292a` text, a slightly deeper green so text on it still passes). The logo sits on a slate-teal tile with a green mark, which reads on both.
+
+Contrast was measured rather than eyeballed: body text on both surfaces, muted text, and the button label on the accent all clear WCAG AA for their size, and the accent is used for fills and icons rather than for small body text on the dark base.
+
 ## Pictures
 
-A message can carry one picture. The composer's attach button opens a picker for PNG, JPEG or WebP; the chosen file is downscaled in the browser (longest side 1280, WebP with a JPEG fallback) and re-encoded, which also strips its EXIF tags. A thumbnail with a remove button shows what will be sent, and the picture appears in the bubble with its message.
+A message can carry one picture. The picker accepts any image file and the type is read from the file's leading bytes, never from the picker's report: a phone hands over `image/jpg`, an empty type or `application/octet-stream` for a perfectly good JPEG. The chosen file is downscaled in the browser (longest side 2048, WebP at quality 0.9 with a JPEG fallback, stepping down through 1600, 1280 and 1024 if the result would pass 860KB of base64), which also applies the EXIF rotation and drops the EXIF tags.
 
-The server re-checks everything: it sniffs the real type from the bytes rather than the declared one, accepts only PNG, JPEG or WebP, caps the decoded picture at 320KB and the canvas at 4096 pixels per side, and rate limits pictures per owner. The picture is stored on the message row (`messages.image_mime`, `messages.image_data`) so a conversation reloads with it, and it is sent to the model as an image part, which `gpt-4.1-mini` can read. Only the two most recent pictures are replayed into the history, and one conversation load carries at most the newest 24 pictures, so a long conversation with photos does not grow without limit. Older pictures keep their place in the conversation with a short "not loaded" note.
+HEIC, the iPhone default, gets its own Arabic message: no browser can draw it on a canvas, so its bytes cannot be re-encoded here. Anything the browser can decode (JPEG, PNG, WebP, GIF, BMP) is accepted and converted.
+
+The server re-checks everything: it sniffs the real type from the bytes rather than the declared one, accepts only PNG, JPEG or WebP, caps the decoded picture at 640KB and the canvas at 4096 pixels per side, and rate limits pictures per owner. The picture is stored on the message row (`messages.image_mime`, `messages.image_data`) so a conversation reloads with it, and it is sent to the model as an image part at `detail: high`, which is where the extra resolution actually buys detail. Only the two most recent pictures are replayed into the history, and one conversation load carries at most the newest 16 pictures and 6MB, so a long conversation with photos does not grow without limit. Older pictures keep their place in the conversation with a short "not loaded" note.
+
+## In-app search
+
+The globe button in the composer switches the next message into a search: `GET /api/search?q=` runs it on the server (never in the browser, so no key or third-party host has to be reachable from the page), and the hits appear as a tappable list above the composer with the host, title and snippet. Tapping one opens it in a new tab. "خلّي وَنس يلخص النتائج" then sends the message with the query attached: the server re-runs the search itself, hands the model the top hits as grounding, and the model answers from them, so the answer still comes from the model rather than from a scraped page.
+
+What it can reach, honestly:
+
+- **With `BRAVE_SEARCH_API_KEY` set**, the web results come from Brave's index. `site:` scoping works, so `site:instagram.com …`, `site:tiktok.com …`, `site:x.com …` and `site:youtube.com …` find pages on those networks. The free Brave plan is 2,000 queries a month.
+- **With no key**, the keyless sources are YouTube's own public search page and the Arabic Wikipedia API: real results, no key, but a video index and an encyclopedia, not the web. The panel says so in Arabic instead of pretending otherwise.
+- **Facebook, Instagram, X and TikTok have no unauthenticated search API.** Nothing here can read inside them; their pages are findable only through an index that crawled them, which is what Brave (or Google) is for. A `site:` query for one of them without a key returns no results and an Arabic explanation, never unrelated hits dressed up as matches.
+
+Both paths are rate limited per account and per IP, and the query is capped at 160 characters. `netlify/server/search.ts` holds the providers, the pure parsers and the notices; a provider failure becomes a message, never a silent empty list.
 
 ## Generated pictures
 
-The chat model cannot draw, so generating one is an explicit choice: the wand button in the composer (next to the attach button) switches the next message into a picture prompt, with an Arabic banner saying so and a busy state while it draws. The prompt goes to `POST /api/conversations/:id/images`, which calls `gpt-image-2` through the AI Gateway's image endpoint with the same injected OpenAI client chat already uses, so no new secret is needed.
+The chat model cannot draw, so generating one is an explicit choice: the wand button in the composer switches the next message into a picture prompt, with an Arabic banner saying so and a busy state while it draws. The prompt goes to `POST /api/conversations/:id/images`, which calls `gpt-image-2` through the AI Gateway's image endpoint with the same injected OpenAI client chat already uses, so no new secret is needed.
 
-One picture is 1024x1024 at `low` quality, JPEG at compression 80: about **$0.006 per picture** at the provider's published rate, before the prompt's few text input tokens, and roughly 180 credits on Netlify's AI meter. The picture is stored on the assistant message row in the same `image_mime` / `image_data` columns a sent picture uses, so it reloads with the conversation. There are no retries on the call, because a retried image request is billed twice for one picture.
+Settings are a ladder, largest and sharpest first: 1536x1536 at `medium` quality and JPEG compression 92, then 1024x1024 at `medium`, then 1024x1024 at `low`. The first rung the provider accepts wins. A refused set of parameters costs nothing because nothing was drawn, so the fallback is free; a transport failure ends the attempt instead of walking the ladder, because a retried generation is billed twice. When the fallback was used, the assistant's Arabic caption says the picture came out at a lower setting, so a smaller picture is never passed off as the full one. The larger setting costs several times the old 1024/low picture: check the provider's published rate before opening the allowance.
 
-Cost control is strict, because generating bills far more than chatting: 6 pictures per hour per account, 10 per hour per IP, one in flight at a time, and a 600-character prompt cap. Both limits are spent before the gateway is reached, so a caller whose requests all fail still runs out. A policy refusal or a gateway error becomes a short Arabic message and writes nothing, so a failed attempt leaves no half conversation. The returned bytes go through the same sniffer and size caps as an uploaded picture.
+Cost control is strict, because generating bills far more than chatting: 6 pictures per hour per account, 10 per hour per IP, one in flight at a time, and a 600-character prompt cap. Both limits are spent before the gateway is reached, so a caller whose requests all fail still runs out. A policy refusal or a gateway error becomes a short Arabic message and writes nothing, so a failed attempt leaves no half conversation. The returned bytes go through the same sniffer as an upload, with their own 1.6MB cap, so a provider that answers with a bigger or differently typed picture still lands in a correct row.
 
 ## Setup
 

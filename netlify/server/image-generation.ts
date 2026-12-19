@@ -1,5 +1,5 @@
 import type OpenAI from 'openai';
-import { IMAGE_GEN_COMPRESSION, IMAGE_GEN_QUALITY, IMAGE_GEN_SIZE, MAX_IMAGE_PROMPT_CHARS, imageModel } from './config.js';
+import { IMAGE_GEN_STEPS, MAX_GENERATED_IMAGE_BYTES, MAX_IMAGE_PROMPT_CHARS, imageModel } from './config.js';
 import { readImage, type StoredImage } from './images.js';
 
 /**
@@ -14,6 +14,11 @@ export type PromptProblem = 'empty' | 'long';
 
 /** Why a generation did not produce a usable picture. */
 export type GenerationProblem = 'refused' | 'failed' | 'large';
+
+/** Which rung of the size/quality ladder produced the picture. */
+export type GenerationTier = (typeof IMAGE_GEN_STEPS)[number]['label'];
+
+export type GeneratedPicture = { image: StoredImage; tier: GenerationTier; reduced: boolean };
 
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 
@@ -46,37 +51,58 @@ export function isRefusal(error: unknown): boolean {
 }
 
 /**
+ * A 400 that is not a policy refusal means the provider would not take these parameters at all,
+ * and nothing was drawn, so the next rung of the ladder costs nothing to try.
+ */
+function isRejectedSettings(error: unknown): boolean {
+  const value = error as { status?: unknown } | null;
+  return value?.status === 400 && !isRefusal(error);
+}
+
+/**
  * Generates one picture and returns it in the same shape a stored message picture takes.
  *
- * `maxRetries` is the caller's job: a retried image request is billed twice, so the client that
- * is passed in must not retry. The result goes through the same sniffer and caps as an uploaded
- * picture, so nothing oversized or mistyped reaches the database or the browser.
+ * The settings are a ladder: the largest, sharpest rung the provider accepts wins, and a rung it
+ * refuses is skipped. `maxRetries` is the caller's job: a retried *generation* is billed twice, so
+ * the client that is passed in must not retry, and a transport failure ends the attempt instead
+ * of walking the ladder. The result goes through the same sniffer as an upload, with its own
+ * (larger) byte cap, so nothing oversized or mistyped reaches the database or the browser.
  */
 export async function generatePicture(
   client: OpenAI,
   prompt: string,
   signal: AbortSignal,
-): Promise<{ image: StoredImage } | { problem: GenerationProblem }> {
-  let b64 = '';
-  try {
-    const response = await client.images.generate({
-      model: imageModel,
-      prompt,
-      n: 1,
-      size: IMAGE_GEN_SIZE,
-      quality: IMAGE_GEN_QUALITY,
-      output_format: 'jpeg',
-      output_compression: IMAGE_GEN_COMPRESSION,
-    }, { signal });
-    const first = response?.data?.[0];
-    b64 = typeof first?.b64_json === 'string' ? first.b64_json : '';
-  } catch (error) {
-    return { problem: isRefusal(error) ? 'refused' : 'failed' };
+): Promise<GeneratedPicture | { problem: GenerationProblem }> {
+  let last: GenerationProblem = 'failed';
+  for (const step of IMAGE_GEN_STEPS) {
+    let b64 = '';
+    try {
+      const response = await client.images.generate({
+        model: imageModel,
+        prompt,
+        n: 1,
+        size: step.size,
+        quality: step.quality,
+        output_format: 'jpeg',
+        output_compression: step.compression,
+      }, { signal });
+      const first = response?.data?.[0];
+      b64 = typeof first?.b64_json === 'string' ? first.b64_json : '';
+    } catch (error) {
+      if (isRefusal(error)) return { problem: 'refused' };
+      // A refused set of parameters moves on; anything else (auth, transport, timeout) ends it.
+      if (isRejectedSettings(error)) { last = 'failed'; continue; }
+      return { problem: 'failed' };
+    }
+    if (!b64) return { problem: 'failed' };
+    // No declared type: the bytes are sniffed, exactly as for an upload, so a provider that
+    // answers with PNG instead of the JPEG we asked for still produces a correct row.
+    const read = readImage({ data: b64 }, MAX_GENERATED_IMAGE_BYTES);
+    if ('problem' in read) {
+      if (read.problem === 'large') { last = 'large'; continue; }
+      return { problem: 'failed' };
+    }
+    return { image: read.image, tier: step.label, reduced: step.label !== IMAGE_GEN_STEPS[0].label };
   }
-  if (!b64) return { problem: 'failed' };
-  // No declared type: the bytes are sniffed, exactly as for an upload, so a provider that
-  // answers with PNG instead of the JPEG we asked for still produces a correct row.
-  const read = readImage({ data: b64 });
-  if ('problem' in read) return { problem: read.problem === 'large' ? 'large' : 'failed' };
-  return { image: read.image };
+  return { problem: last };
 }

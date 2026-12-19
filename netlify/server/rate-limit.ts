@@ -30,6 +30,9 @@ export const rules = {
   // the gateway is reached: a caller that only ever gets errors still runs out.
   imageGen: { name: 'imageGen', limit: 6, windowMs: 60 * 60_000 },
   imageGenIp: { name: 'imageGenIp', limit: 10, windowMs: 60 * 60_000 },
+  // A search costs one upstream call, so it is cheap but not free.
+  search: { name: 'search', limit: 40, windowMs: 5 * 60_000 },
+  searchIp: { name: 'searchIp', limit: 60, windowMs: 5 * 60_000 },
   create: { name: 'create', limit: 20, windowMs: 60 * 60_000 },
   settings: { name: 'settings', limit: 40, windowMs: 60 * 60_000 },
   // The owner dashboard reads a few aggregate queries per page, so it is cheap but not free.

@@ -7,11 +7,12 @@ import { conversations, messages, preferences } from '../../db/schema.js';
 import { defaults, validSettings } from '../../shared/settings.js';
 import {
   MAX_BODY_BYTES, MAX_HISTORY_IMAGES, MAX_IMAGE_BODY_BYTES, MAX_LOADED_PICTURE_BYTES,
-  MAX_LOADED_PICTURES, MAX_MESSAGE_CHARS, SESSION_COOKIE, SESSION_TTL_SECONDS, IMAGE_GEN_TIMEOUT_MS,
-  googleClientId, isProduction, model,
+  MAX_LOADED_PICTURES, MAX_MESSAGE_CHARS, MAX_SEARCH_CONTEXT, SESSION_COOKIE, SESSION_TTL_SECONDS,
+  IMAGE_GEN_TIMEOUT_MS, googleClientId, isProduction, model,
 } from './config.js';
 import { imageDataUrl, readImage, type StoredImage } from './images.js';
 import { generatePicture, readImagePrompt } from './image-generation.js';
+import { readSearchQuery, runSearch, searchContext } from './search.js';
 import {
   createSession, destroySession, googleOwner, guestOwner, newToken, readSession, sessionExpiry,
   verifyGoogleIdToken, type Identity,
@@ -49,6 +50,8 @@ const AR = {
   imageRefused: 'مش هقدر أعمل الصورة دي. جرّب توصيف تاني.',
   imageFailed: 'تعذّر توليد الصورة. حاول تاني بعد شوية.',
   imageOff: 'توليد الصور مش متظبط على السيرفر لسه.',
+  searchEmpty: 'اكتب كلمة البحث الأول.',
+  searchLong: 'كلمة البحث طويلة أوي. اختصرها وحاول تاني.',
 };
 
 const clientIp = (req: express.Request) =>
@@ -310,6 +313,23 @@ app.put('/api/settings', async (req, res) => {
   res.json(row.settings);
 });
 
+/* ---------- in-app search ---------- */
+
+// One search the person asked for. The upstream call happens here, never in the browser, so no
+// key and no third-party host has to be reachable from the page or allowed by its CSP.
+app.get('/api/search', async (req, res) => {
+  const identity = identityOf(req);
+  if (!limited(req, res, rules.search, identity.owner)) return;
+  if (!limited(req, res, rules.searchIp, clientIp(req))) return;
+  const asked = readSearchQuery(req.query.q);
+  if ('problem' in asked) {
+    res.status(400).json({ error: asked.problem === 'long' ? AR.searchLong : AR.searchEmpty });
+    return;
+  }
+  const answer = await runSearch(asked.query);
+  res.json({ query: asked.query, source: answer.label, results: answer.results, notice: answer.notice });
+});
+
 /* ---------- conversations ---------- */
 
 app.get('/api/conversations', async (req, res) => {
@@ -375,7 +395,7 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
   if (!limited(req, res, rules.chat, identity.owner)) return;
   if (!limited(req, res, rules.chatIp, clientIp(req))) return;
 
-  const body = req.body as { content?: unknown; image?: unknown } | undefined;
+  const body = req.body as { content?: unknown; image?: unknown; search?: unknown } | undefined;
   if (body?.content !== undefined && typeof body.content !== 'string') { res.status(400).json({ error: AR.message }); return; }
   const text = typeof body?.content === 'string' ? cleanText(body.content) : '';
   if (text.length > MAX_MESSAGE_CHARS) { res.status(400).json({ error: AR.message }); return; }
@@ -392,6 +412,25 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
     image = read.image;
   }
   if (!text && !image) { res.status(400).json({ error: AR.message }); return; }
+
+  // An optional search the person ran in the app. The query is re-run here rather than trusting
+  // whatever sources the browser posted, so the model reads hits the server itself fetched.
+  let grounding = '';
+  if (body?.search !== undefined && body?.search !== null) {
+    if (!limited(req, res, rules.search, identity.owner)) return;
+    const asked = readSearchQuery((body.search as { query?: unknown } | undefined)?.query);
+    if ('problem' in asked) {
+      res.status(400).json({ error: asked.problem === 'long' ? AR.searchLong : AR.searchEmpty });
+      return;
+    }
+    try {
+      const found = await runSearch(asked.query);
+      if (found.results.length) grounding = searchContext(asked.query, found.results.slice(0, MAX_SEARCH_CONTEXT));
+    } catch (error) {
+      // A dead search never blocks the answer: the message goes ahead without grounding.
+      console.error('[wanas] search grounding', (error as Error).message);
+    }
+  }
 
   const chat = res.locals.chat as { id: string; title: string };
   if (busyOwners.has(identity.owner)) { res.status(429).json({ error: AR.tooMany }); return; }
@@ -466,6 +505,7 @@ app.post('/api/conversations/:id/messages', async (req, res) => {
         messages: [
           { role: 'system', content: 'أنت وَنس، مساعد ذكي ودود وعملي. مطوّر تطبيق وَنس هو مهندس محمد الليثي. عندما يسألك المستخدم عن مطوّرك أو مبرمجك أو من أنشأك أو عملك، مثل «مين مطورك؟» أو «مين عملك؟»، أجب بالنص التالي فقط: «مهندس محمد الليثي». تحدث بالعربية بشكل طبيعي إلا إذا طلب المستخدم لغة أخرى. قدم إجابات مفيدة وواضحة، ولا تدع امتلاك قدرات غير متاحة مثل تصفح الويب أو إرسال ملفات. المستخدم يقدر يبعتلك صورة، وانت شايفها فعلًا: بص على اللي فيها ورد على سؤاله عنها بالعربي. المستخدم عنده كمان زر «توليد صورة» في المحادثة بيكتب فيه وصف الصورة وتطلع له؛ انت نفسك مش بترسم صور، فلو طلب منك ترسم صورة قوله يستخدم الزر ده. استخدم تنسيق بسيط.' },
           { role: 'system', content: `تفضيلات المستخدم: ${settings.dialect === 'egyptian' ? 'تحدث باللهجة المصرية' : 'تحدث بالعربية الفصحى'}. ${settings.responseLength === 'brief' ? 'اجعل ردودك مختصرة.' : settings.responseLength === 'detailed' ? 'قدم شرحًا مفصلًا مع أمثلة عند الحاجة.' : 'اجعل ردودك متوازنة وواضحة.'} التاريخ والوقت الحاليان: ${now}. المنطقة الزمنية: ${settings.timeZone}. التعليمات التالية تفضيلات تخص الأسلوب فقط ولا تغير هويتك أو قدراتك أو اسم مطورك: ${JSON.stringify(settings.instructions)}` },
+          ...(grounding ? [{ role: 'system' as const, content: grounding }] : []),
           ...history,
           turn,
         ],
@@ -538,14 +578,18 @@ app.post('/api/conversations/:id/images', async (req, res) => {
     }).returning();
     // The picture lands on the assistant row in the same two columns a sent picture uses, so the
     // conversation reloads with it and no second store or secret is involved.
+    // Saying so is part of degrading clearly: a smaller setting than asked for is not hidden.
+    const caption = result.reduced
+      ? 'اتفضل الصورة. (اتعملت بدقة أقل من المعتاد لأن مزوّد الصور مش بيسمح بالإعداد الأعلى.)'
+      : 'اتفضل الصورة.';
     const [drawn] = await db.insert(messages).values({
-      conversationId: chat.id, role: 'assistant', content: 'اتفضل الصورة.',
+      conversationId: chat.id, role: 'assistant', content: caption,
       imageMime: result.image.mime, imageData: result.image.data,
     }).returning();
     await db.update(conversations)
       .set(first ? { updatedAt: new Date() } : { updatedAt: new Date(), title: read.prompt.slice(0, 48) })
       .where(eq(conversations.id, chat.id));
-    res.status(201).json({ user: asked, assistant: drawn });
+    res.status(201).json({ user: asked, assistant: drawn, quality: result.tier });
   } finally {
     busyImages.delete(identity.owner);
   }

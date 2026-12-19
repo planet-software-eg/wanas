@@ -88,18 +88,19 @@ export function imageSize(bytes: Uint8Array, mime: ImageMime): { width: number; 
 }
 
 /**
- * Validates one uploaded picture. Accepts `{data}` or `{data, mime}`; the declared type is only
- * a claim, so a mismatch with the real bytes is refused rather than trusted.
+ * Validates one picture. Accepts `{data}` or `{data, mime}`; the declared type is only a claim,
+ * so a mismatch with the real bytes is refused rather than trusted. `maxBytes` is the caller's
+ * cap: an upload and a picture drawn here are bounded differently.
  */
-export function readImage(value: unknown): { image: StoredImage } | { problem: ImageProblem } {
+export function readImage(value: unknown, maxBytes = MAX_IMAGE_BYTES): { image: StoredImage } | { problem: ImageProblem } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { problem: 'type' };
   const { data, mime } = value as { data?: unknown; mime?: unknown };
   if (typeof data !== 'string' || !data) return { problem: 'type' };
-  if (data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) return { problem: 'large' };
+  if (data.length > Math.ceil(maxBytes / 3) * 4) return { problem: 'large' };
   if (data.length % 4 !== 0 || !BASE64.test(data)) return { problem: 'type' };
 
   const bytes = new Uint8Array(Buffer.from(data, 'base64'));
-  if (bytes.length > MAX_IMAGE_BYTES) return { problem: 'large' };
+  if (bytes.length > maxBytes) return { problem: 'large' };
   const real = sniffImage(bytes);
   if (!real) return { problem: 'type' };
   if (typeof mime === 'string' && mime && mime !== real) return { problem: 'type' };
