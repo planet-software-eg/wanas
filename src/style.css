@@ -64,7 +64,7 @@ button:active:not(:disabled){transform:scale(.97)}
 .new-chat kbd{margin-right:auto;font-family:inherit;background:#00000022;font-size:16px;border-radius:4px;width:22px;text-align:center}
 .search{height:41px;display:flex;align-items:center;gap:9px;background:var(--ground);border:1px solid var(--line-soft);border-radius:9px;padding:0 12px;color:var(--muted);margin-top:20px}
 .search input{background:transparent;border:0;outline:0;min-width:0;width:100%;font-size:12px;color:var(--text)}
-input::placeholder,textarea::placeholder{color:#a6bebab8}
+input::placeholder,textarea::placeholder{color:#7c7c7ab8}
 .filters{display:flex;align-items:center;gap:5px;padding:21px 0 17px;font-size:11px}
 .filters button{background:transparent;color:var(--muted);border-radius:6px;padding:4px 13px}
 .filters .selected{background:var(--green-soft);color:var(--green-text);font-weight:600}
@@ -126,8 +126,8 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(
 .starters button:hover{border-color:var(--green);transform:translateY(-3px);box-shadow:0 10px 22px #00000035}
 .starter-icon{width:38px;height:38px;flex-shrink:0;border-radius:11px;display:grid;place-items:center;background:var(--green-soft);color:var(--green)}
 .starter-icon.color1{background:#0d0d0d0f;color:#3a3a3a}
-.starter-icon.color2{background:#7fd0c41f;color:#7fd0c4}
-.starter-icon.color3{background:#9aa6f01f;color:#a8b3f5}
+.starter-icon.color2{background:#0d0d0d1a;color:#0d0d0d}
+.starter-icon.color3{background:#0d0d0d08;color:#6b6b6b}
 .starters b{display:block;font-size:13px;font-weight:500}
 .starters small{font-size:10px;display:block;color:var(--muted);margin-top:5px}
 .starters button>svg{margin-right:auto;color:var(--muted);flex-shrink:0}
@@ -177,7 +177,7 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(
 .skeleton i{display:block;height:50px;border-radius:10px;background:var(--surface);animation:pulse 1.4s infinite}
 .skeleton i:nth-child(2){width:75%}
 .skeleton i:nth-child(3){width:90%}
-.modal-backdrop{position:fixed;inset:0;z-index:10;display:grid;place-items:center;padding:24px;background:#0a1616cc;backdrop-filter:blur(5px)}
+.modal-backdrop{position:fixed;inset:0;z-index:10;display:grid;place-items:center;padding:24px;background:#000000cc;backdrop-filter:blur(5px)}
 .modal{width:100%;max-width:440px;background:var(--paper);border:1px solid var(--line);border-radius:22px;padding:30px}
 .modal>.icon{margin-right:auto;margin-bottom:-15px}
 .modal h2{font-size:26px;color:var(--text)}
