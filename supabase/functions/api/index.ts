@@ -60,6 +60,9 @@ export const IMAGE_GEN_STEPS = [
 ];
 export const MAX_IMAGE_PROMPT_CHARS = 600;
 export const IMAGE_GEN_TIMEOUT_MS = 120_000;
+// The keyless provider usually answers in a few seconds; past this the person is better served by
+// a clear "try again" than by a request that never ends.
+export const FREE_IMAGE_TIMEOUT_MS = 55_000;
 
 export const braveSearchKey = env('BRAVE_SEARCH_API_KEY');
 export const MAX_SEARCH_QUERY_CHARS = 160;
@@ -1191,6 +1194,7 @@ const AR = {
   imageRefused: 'مش هقدر أعمل الصورة دي. جرّب توصيف تاني.',
   imageFailed: 'تعذّر توليد الصورة. حاول تاني بعد شوية.',
   imageOff: 'توليد الصور مش متظبط على السيرفر لسه.',
+  imageBusy: 'خدمة توليد الصور المجانية مشغولة دلوقتي (بتسمح بصورة واحدة كل ٤٥ ثانية). استنى شوية وحاول تاني.',
   searchEmpty: 'اكتب كلمة البحث الأول.',
   searchLong: 'كلمة البحث طويلة أوي. اختصرها وحاول تاني.',
   dashboardSignIn: 'سجّل الدخول الأول عشان تشوف الحسابات.',
@@ -1655,6 +1659,72 @@ async function sendMessage(
 
 /* ================== generated pictures ================== */
 
+/**
+ * The keyless provider. Pollinations answers a plain GET with a real picture, so drawing works
+ * with no account and no key. Its free tier is one picture every 45 seconds per network, and the
+ * function's network is shared by everyone using this deployment, so a burst is refused with a
+ * 402 and a Retry-After: that becomes the app's own Arabic "busy, wait a moment" answer instead
+ * of a hang. The bytes are sniffed and capped exactly like an upload.
+ */
+/**
+ * The free provider reads English. The app is Arabic-first, so the prompt is translated first:
+ * an untranslated Arabic prompt comes back as a generic picture that has nothing to do with it,
+ * which is worse than a slower answer. A failed translation just sends the original text.
+ */
+async function englishPrompt(prompt: string): Promise<string> {
+  try {
+    const client = chatClient(12_000, 0);
+    const response = await client.chat.completions.create({
+      model,
+      max_tokens: 300,
+      reasoning_effort: 'low',
+      messages: [
+        {
+          role: 'system',
+          content: 'Translate the image description the user sends into one short, vivid English image prompt. Answer with the prompt only: no quotes, no explanation, no preamble.',
+        },
+        { role: 'user', content: prompt },
+      ],
+    } as never) as { choices?: { message?: { content?: string } }[] };
+    const text = (response.choices?.[0]?.message?.content || '').trim().replace(/^["'\s]+|["'\s]+$/g, '');
+    return text ? text.slice(0, 400) : prompt;
+  } catch (error) {
+    console.error('[wanas] translate', (error as Error).message);
+    return prompt;
+  }
+}
+
+export async function generateFreePicture(
+  prompt: string, signal: AbortSignal,
+): Promise<GeneratedPicture | { problem: GenerationProblem | 'busy' }> {
+  const seed = Math.floor(Math.random() * 1_000_000);
+  const asked = /[\u0600-\u06FF]/.test(prompt) ? await englishPrompt(prompt) : prompt;
+  const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(asked)
+    + `?width=1024&height=1024&nologo=true&seed=${seed}`;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      signal,
+      headers: { Accept: 'image/*', 'User-Agent': 'Wanas/1.0 (+https://planet-software-eg.github.io/wanas/)' },
+      redirect: 'follow',
+    });
+  } catch {
+    return { problem: 'failed' };
+  }
+  if (!response.ok) {
+    // 402 FREE_LIMIT (and 429) mean "not now", not "never": the app says so and the person retries.
+    if (response.status === 402 || response.status === 429) return { problem: 'busy' };
+    return { problem: 'failed' };
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.length) return { problem: 'failed' };
+  if (bytes.length > MAX_GENERATED_IMAGE_BYTES) return { problem: 'large' };
+  const data = Buffer.from(bytes).toString('base64');
+  const read = readImage({ data }, MAX_GENERATED_IMAGE_BYTES);
+  if ('problem' in read) return { problem: read.problem === 'large' ? 'large' : 'failed' };
+  return { image: read.image, tier: 'basic', reduced: false };
+}
+
 async function drawPicture(
   req: Request, identity: Identity, chat: Chat, ip: string,
 ): Promise<Reply> {
@@ -1668,20 +1738,24 @@ async function drawPicture(
   const prompt = readImagePrompt((read.body as { prompt?: unknown } | undefined)?.prompt);
   if ('problem' in prompt) return reply(400, { error: prompt.problem === 'long' ? AR.imagePromptLong : AR.imagePrompt });
 
-  // Drawing needs a provider that draws. Nothing is configured here, so say so in the app's own
-  // words instead of failing at the provider.
-  if (!imageModel) return reply(503, { error: AR.imageOff });
-
   if (busyOwners.has(identity.owner) || busyImages.has(identity.owner)) return reply(429, { error: AR.tooMany });
   busyImages.add(identity.owner);
 
   try {
-    const client = new OpenAI({ apiKey: imageApiKey, baseURL: imageBaseUrl, timeout: IMAGE_GEN_TIMEOUT_MS, maxRetries: 0 });
-    const result = await generatePicture(client, prompt.prompt, AbortSignal.timeout(IMAGE_GEN_TIMEOUT_MS));
+    // A configured image model is a real key (gpt-image-2 and friends) and wins. Without one the
+    // keyless provider draws, so the button works on a project with no paid key at all.
+    let result: GeneratedPicture | { problem: GenerationProblem | 'busy' };
+    if (imageModel) {
+      const client = new OpenAI({ apiKey: imageApiKey, baseURL: imageBaseUrl, timeout: IMAGE_GEN_TIMEOUT_MS, maxRetries: 0 });
+      result = await generatePicture(client, prompt.prompt, AbortSignal.timeout(IMAGE_GEN_TIMEOUT_MS));
+    } else {
+      result = await generateFreePicture(prompt.prompt, AbortSignal.timeout(FREE_IMAGE_TIMEOUT_MS));
+    }
     if ('problem' in result) {
       if (result.problem === 'refused') return reply(422, { error: AR.imageRefused });
+      if (result.problem === 'busy') return reply(429, { error: AR.imageBusy }, { 'Retry-After': '45' });
       console.error('[wanas] image', result.problem);
-      return reply(502, { error: AR.imageFailed });
+      return reply(502, { error: result.problem === 'large' ? AR.imageLarge : AR.imageFailed });
     }
     const first = await messageCount(chat.id);
     const asked = await insertMessage({ conversationId: chat.id, role: 'user', content: prompt.prompt });

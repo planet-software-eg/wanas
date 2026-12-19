@@ -140,6 +140,16 @@ function Logo({small = false}: {small?: boolean}) {
   );
 }
 
+function Credit() {
+  // English on purpose, and muted: it sits under the app's Arabic voice instead of competing.
+  return (
+    <div className="credit">
+      <span>Developed by <a href="https://planetsoftwer.lovable.app/" target="_blank" rel="noopener noreferrer">Planet Software</a></span>
+      <span>© 2026 Planet Software</span>
+    </div>
+  );
+}
+
 function Corner() {
   return <span>↵</span>;
 }
@@ -562,6 +572,7 @@ function App() {
             onSignedOut={signedOut}
           />
         </footer>
+        <Credit/>
       </aside>
 
       {settingsPage ? (
@@ -625,6 +636,7 @@ function App() {
                   ))}
                 </div>
                 <p className="try">أو اكتب أي حاجة في بالك تحت <ArrowLeft size={14}/></p>
+                <Credit/>
               </section>
             ) : (
               <div className="messages">
