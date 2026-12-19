@@ -75,6 +75,17 @@ export const GOOGLE_IMAGE_TIMEOUT_MS = 60_000;
 // How long a refused Google key is left alone before the next draw tries it again.
 export const GOOGLE_IMAGE_REST_MS = 15 * 60_000;
 
+// Cloudflare Workers AI draws pictures on a free daily allowance (10,000 neurons, about 170
+// pictures on flux-1-schnell), so it sits between Google and the keyless provider: free like the
+// keyless one, but 1024x1024 with no watermark. It reads English, so an Arabic prompt is
+// translated first, exactly like the keyless provider.
+export const cloudflareAccountId = env('CLOUDFLARE_ACCOUNT_ID');
+export const cloudflareToken = env('CLOUDFLARE_AI_TOKEN') || env('CLOUDFLARE_API_TOKEN');
+export const cloudflareImageModel = env('CLOUDFLARE_IMAGE_MODEL') || '@cf/black-forest-labs/flux-1-schnell';
+export const CLOUDFLARE_IMAGE_TIMEOUT_MS = 60_000;
+// How long a refused Cloudflare account is left alone before the next draw tries it again.
+export const CLOUDFLARE_IMAGE_REST_MS = 15 * 60_000;
+
 export const braveSearchKey = env('BRAVE_SEARCH_API_KEY');
 export const MAX_SEARCH_QUERY_CHARS = 160;
 export const SEARCH_RESULTS = 8;
@@ -1793,6 +1804,60 @@ export async function generateGooglePicture(
   }
 }
 
+/**
+ * Cloudflare Workers AI. Like the Google path, every outcome that is not a picture returns null so
+ * the caller moves on without the person seeing an error: no credentials, resting after a refusal,
+ * out of daily neurons, a safety refusal, or an unusable body.
+ */
+export async function generateCloudflarePicture(
+  prompt: string, signal: AbortSignal,
+): Promise<GeneratedPicture | null> {
+  if (!cloudflareAccountId || !cloudflareToken || Date.now() < cloudflareImagesRestUntil) return null;
+  const asked = /[\u0600-\u06FF]/.test(prompt) ? await englishPrompt(prompt) : prompt;
+  const url = 'https://api.cloudflare.com/client/v4/accounts/' + cloudflareAccountId
+    + '/ai/run/' + cloudflareImageModel;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cloudflareToken },
+      body: JSON.stringify({ prompt: asked, steps: 4, seed: Math.floor(Math.random() * 1_000_000) }),
+    });
+  } catch (error) {
+    console.error('[wanas] cloudflare image', (error as Error).message);
+    return null;
+  }
+  if (response.status === 401 || response.status === 403 || response.status === 429) {
+    console.error('[wanas] cloudflare image resting', response.status);
+    cloudflareImagesRestUntil = Date.now() + CLOUDFLARE_IMAGE_REST_MS;
+    return null;
+  }
+  if (!response.ok) return null;
+  let data = '';
+  const kind = response.headers.get('content-type') || '';
+  try {
+    if (kind.startsWith('image/')) {
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!bytes.length || bytes.length > MAX_GENERATED_IMAGE_BYTES) return null;
+      data = Buffer.from(bytes).toString('base64');
+    } else {
+      const said = await response.json() as { result?: { image?: string } | string };
+      const found = typeof said.result === 'string' ? said.result : said.result?.image;
+      if (!found) return null;
+      data = found;
+    }
+  } catch {
+    return null;
+  }
+  const read = readImage({ data }, MAX_GENERATED_IMAGE_BYTES);
+  if ('problem' in read) return null;
+  return { image: read.image, tier: 'large', reduced: false };
+}
+
+// Set when Cloudflare answers "not now"; module scope so one refusal covers the isolate's next draws.
+let cloudflareImagesRestUntil = 0;
+
 async function drawPicture(
   req: Request, identity: Identity, chat: Chat, ip: string,
 ): Promise<Reply> {
@@ -1810,12 +1875,15 @@ async function drawPicture(
   busyImages.add(identity.owner);
 
   try {
-    // Provider order: a Google AI Studio key draws first when it can, then a configured OpenAI-style
-    // image model, and the keyless provider last so the button always works on a project with no
-    // paid key at all.
+    // Provider order: a Google AI Studio key first when it can, then Cloudflare's free daily
+    // allowance, then a configured OpenAI-style image model, and the keyless provider last so the
+    // button always works on a project with no paid key at all.
     let result: GeneratedPicture | { problem: GenerationProblem | 'busy' } | null = null;
     if (googleImageKey) {
       result = await generateGooglePicture(prompt.prompt, AbortSignal.timeout(GOOGLE_IMAGE_TIMEOUT_MS));
+    }
+    if (!result && cloudflareToken) {
+      result = await generateCloudflarePicture(prompt.prompt, AbortSignal.timeout(CLOUDFLARE_IMAGE_TIMEOUT_MS));
     }
     if (!result && imageModel) {
       const client = new OpenAI({ apiKey: imageApiKey, baseURL: imageBaseUrl, timeout: IMAGE_GEN_TIMEOUT_MS, maxRetries: 0 });
