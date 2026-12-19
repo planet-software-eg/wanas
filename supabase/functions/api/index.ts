@@ -64,6 +64,17 @@ export const IMAGE_GEN_TIMEOUT_MS = 120_000;
 // a clear "try again" than by a request that never ends.
 export const FREE_IMAGE_TIMEOUT_MS = 55_000;
 
+// Google's own picture models, tried first when an AI Studio key is configured. The free tier
+// currently allows no image requests at all, so a refusal here is not the person's problem: the
+// route falls through to the keyless provider and this one rests for a while instead of costing a
+// round trip on every draw. Turn on billing for the Google project and the same code starts
+// serving 1024x1024 pictures with no watermark, with nothing to change here.
+export const googleImageKey = env('GOOGLE_AI_API_KEY') || env('GEMINI_API_KEY') || env('GOOGLE_API_KEY');
+export const googleImageModel = env('GOOGLE_IMAGE_MODEL') || 'gemini-3.1-flash-lite-image';
+export const GOOGLE_IMAGE_TIMEOUT_MS = 60_000;
+// How long a refused Google key is left alone before the next draw tries it again.
+export const GOOGLE_IMAGE_REST_MS = 15 * 60_000;
+
 export const braveSearchKey = env('BRAVE_SEARCH_API_KEY');
 export const MAX_SEARCH_QUERY_CHARS = 160;
 export const SEARCH_RESULTS = 8;
@@ -1725,6 +1736,63 @@ export async function generateFreePicture(
   return { image: read.image, tier: 'basic', reduced: false };
 }
 
+/**
+ * Google's picture model. Returns null for every outcome that is not a picture - no key, resting
+ * after a refusal, an out-of-quota answer, a safety block, or an unusable body - so the caller can
+ * move on to the next provider without the person ever seeing an error for a path that has a
+ * working alternative. Arabic prompts go to Google as they are: unlike the keyless provider, these
+ * models read Arabic.
+ */
+// Set when Google answers "not now"; module scope so one refusal covers the isolate's next draws.
+let googleImagesRestUntil = 0;
+
+export async function generateGooglePicture(
+  prompt: string, signal: AbortSignal,
+): Promise<GeneratedPicture | null> {
+  if (!googleImageKey || Date.now() < googleImagesRestUntil) return null;
+  const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/'
+    + googleImageModel + ':generateContent';
+  const body = (withSize: boolean) => JSON.stringify({
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: {
+      responseModalities: ['IMAGE'],
+      ...(withSize ? { imageConfig: { aspectRatio: '1:1', imageSize: '1K' } } : {}),
+    },
+  });
+  const ask = (withSize: boolean) => fetch(endpoint, {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': googleImageKey },
+    body: body(withSize),
+  });
+  try {
+    let response = await ask(true);
+    if (response.status === 400) {
+      // Older picture models ignore the size block; ask again without it rather than giving up.
+      const said = await response.text();
+      if (/imageConfig|imageSize|aspectRatio/i.test(said)) response = await ask(false);
+    }
+    if (response.status === 429 || response.status === 401 || response.status === 403) {
+      console.error('[wanas] google image resting', response.status);
+      googleImagesRestUntil = Date.now() + GOOGLE_IMAGE_REST_MS;
+      return null;
+    }
+    if (!response.ok) return null;
+    const said = await response.json() as {
+      candidates?: { content?: { parts?: { inlineData?: { data?: string; mimeType?: string } }[] } }[];
+    };
+    const part = (said.candidates?.[0]?.content?.parts || []).find((one) => one.inlineData?.data);
+    const data = part?.inlineData?.data;
+    if (!data) return null;
+    const read = readImage({ data }, MAX_GENERATED_IMAGE_BYTES);
+    if ('problem' in read) return null;
+    return { image: read.image, tier: 'large', reduced: false };
+  } catch (error) {
+    console.error('[wanas] google image', (error as Error).message);
+    return null;
+  }
+}
+
 async function drawPicture(
   req: Request, identity: Identity, chat: Chat, ip: string,
 ): Promise<Reply> {
@@ -1742,13 +1810,18 @@ async function drawPicture(
   busyImages.add(identity.owner);
 
   try {
-    // A configured image model is a real key (gpt-image-2 and friends) and wins. Without one the
-    // keyless provider draws, so the button works on a project with no paid key at all.
-    let result: GeneratedPicture | { problem: GenerationProblem | 'busy' };
-    if (imageModel) {
+    // Provider order: a Google AI Studio key draws first when it can, then a configured OpenAI-style
+    // image model, and the keyless provider last so the button always works on a project with no
+    // paid key at all.
+    let result: GeneratedPicture | { problem: GenerationProblem | 'busy' } | null = null;
+    if (googleImageKey) {
+      result = await generateGooglePicture(prompt.prompt, AbortSignal.timeout(GOOGLE_IMAGE_TIMEOUT_MS));
+    }
+    if (!result && imageModel) {
       const client = new OpenAI({ apiKey: imageApiKey, baseURL: imageBaseUrl, timeout: IMAGE_GEN_TIMEOUT_MS, maxRetries: 0 });
       result = await generatePicture(client, prompt.prompt, AbortSignal.timeout(IMAGE_GEN_TIMEOUT_MS));
-    } else {
+    }
+    if (!result) {
       result = await generateFreePicture(prompt.prompt, AbortSignal.timeout(FREE_IMAGE_TIMEOUT_MS));
     }
     if ('problem' in result) {
