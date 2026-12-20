@@ -18,7 +18,7 @@ type Block =
   | {kind: 'ol'; items: string[]}
   | {kind: 'quote'; text: string}
   | {kind: 'code'; text: string}
-  | {kind: 'table'; rows: string[][]}
+  | {kind: 'table'; head: string[]; rows: string[][]}
   | {kind: 'hr'};
 
 /* ---------- inline ---------- */
@@ -182,13 +182,17 @@ export function parse(source: string): Block[] {
     }
 
     if (hasPipe(line) && i + 1 < lines.length && SEPARATOR.test(lines[i + 1]) && hasPipe(lines[i])) {
-      const rows: string[][] = [cells(line)];
+      // The header row names the columns; the rows under it are the data, and each one becomes a
+      // line of its own. On a phone that reads; a pipe grid does not.
+      const head = cells(line);
+      const rows: string[][] = [];
       i += 2;
       while (i < lines.length && lines[i].trim() && hasPipe(lines[i])) {
-        rows.push(cells(lines[i]));
+        const row = cells(lines[i]);
+        if (row.some(cell => cell)) rows.push(row);
         i += 1;
       }
-      blocks.push({kind: 'table', rows: rows.filter(row => row.some(cell => cell))});
+      blocks.push({kind: 'table', head, rows});
       continue;
     }
 
@@ -294,18 +298,26 @@ export function Markdown({text}: {text: string}) {
             return <pre key={key}><code>{block.text}</code></pre>;
           case 'hr':
             return <hr key={key}/>;
-          case 'table':
-            // A phone cannot read a pipe grid, so each row becomes one label/value line.
+          case 'table': {
+            // A phone cannot read a pipe grid, so each row becomes one label/value line. With
+            // three or more columns the header names the values, which keeps them meaningful.
+            const label = (row: string[]) =>
+              row
+                .slice(1)
+                .map((cell, index) => (block.head[index + 1] ? `${block.head[index + 1]} ${cell}` : cell))
+                .join(' · ');
+            const rows = block.rows.length ? block.rows : [block.head];
             return (
               <div className="md-table" key={key}>
-                {block.rows.map((row, index) => (
-                  <div className="md-row" key={`${key}-${index}`}>
+                {rows.map((row, index) => (
+                  <div className={'md-row' + (row.length > 1 ? ' md-row-pair' : '')} key={`${key}-${index}`}>
                     <span className="md-key">{inline(row[0], `${key}-${index}k`)}</span>
-                    {row.length > 1 && <span className="md-val">{inline(row.slice(1).join(' · '), `${key}-${index}v`)}</span>}
+                    {row.length > 1 && <span className="md-val">{inline(label(row), `${key}-${index}v`)}</span>}
                   </div>
                 ))}
               </div>
             );
+          }
           default:
             return <p key={key}>{inline(block.text, key)}</p>;
         }
@@ -341,8 +353,19 @@ export function plainText(source: string): string {
           return block.items.map((item, index) => `${index + 1}. ` + bare(item)).join('\n');
         case 'code':
           return block.text;
-        case 'table':
-          return block.rows.map(row => (row.length > 1 ? `${bare(row[0])}: ${bare(row.slice(1).join(' · '))}` : bare(row[0]))).join('\n');
+        case 'table': {
+          const rows = block.rows.length ? block.rows : [block.head];
+          return rows
+            .map(row => {
+              if (row.length < 2) return bare(row[0]);
+              const values = row
+                .slice(1)
+                .map((cell, index) => (block.head[index + 1] ? `${block.head[index + 1]} ${cell}` : cell))
+                .join(' · ');
+              return `${bare(row[0])}: ${bare(values)}`;
+            })
+            .join('\n');
+        }
         case 'hr':
           return '';
         default:
