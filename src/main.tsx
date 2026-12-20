@@ -9,6 +9,7 @@ import SettingsPage from './Settings';
 import OwnerPage from './Owner';
 import {AccountBadge, GoogleSignIn, SignInPanel, type Profile, type Provider, type Session} from './Auth';
 import {apiFetch} from './api';
+import {Markdown, plainText} from './markdown';
 import {defaults, formatDate, type Settings} from '../shared/settings';
 
 type Chat = {id: string; title: string; updatedAt: string};
@@ -297,7 +298,7 @@ function App() {
 
   /** The dashboard is server-guarded; this only moves the hash so the page can ask for it. */
   const copyReply = async (message: Msg) => {
-    const ok = await writeClipboard(message.content || '');
+    const ok = await writeClipboard(plainText(message.content || ''));
     if (ok) {
       setCopyNote('');
       setCopiedId(message.id);
@@ -714,7 +715,9 @@ function App() {
                           {message.imageMime && !message.imageData && (
                             <span className="bubble-picture-missing"><ImagePlus size={15}/>صورة قديمة مش محمّلة</span>
                           )}
-                          {message.content && <div dir="auto">{message.content}</div>}
+                          {message.content && (message.role === 'assistant'
+                            ? <Markdown text={message.content}/>
+                            : <div dir="auto">{message.content}</div>)}
                           <div className="message-meta">
                             {message.role === 'assistant' && message.content && (
                               <button
