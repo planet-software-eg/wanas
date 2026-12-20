@@ -171,8 +171,8 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(
 .md-table{display:flex;flex-direction:column;gap:7px}
 .md-row{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;padding-inline-start:11px;border-inline-start:2px solid var(--line-soft)}
 .md-key{font-weight:600;color:var(--text)}
+.md-row-pair .md-key::after{content:':';color:var(--muted);margin-inline-start:1px}
 .md-val{color:var(--text-soft)}
-.md-val::before{content:'·';color:var(--muted);margin-inline-end:6px}
 .message-meta{display:flex;justify-content:flex-end;align-items:center;gap:5px;font-size:9px;line-height:1;margin-top:9px;color:var(--text-soft);opacity:.85}
 .message-meta svg{color:var(--green)}
 .typing{display:flex;gap:5px;padding:20px;align-items:center}
