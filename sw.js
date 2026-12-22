@@ -5,7 +5,7 @@
    new deploy is served fresh and nothing shows stale content. The only cached
    file is offline.html, used when the network is down. */
 
-const CACHE = "wanas-offline-v1";
+const CACHE = "wanas-offline-v2";
 const OFFLINE_URL = "./offline.html";
 
 self.addEventListener("install", (event) => {
@@ -26,7 +26,10 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      await Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)));
+      /* Only clean up our own caches: Cache Storage is shared with every other app
+         on this origin (planet-software-eg.github.io), so deleting unrelated keys
+         would break sibling apps. */
+      await Promise.all(keys.filter((k) => k.startsWith("wanas-") && k !== CACHE).map((k) => caches.delete(k)));
       await self.clients.claim();
     })()
   );
